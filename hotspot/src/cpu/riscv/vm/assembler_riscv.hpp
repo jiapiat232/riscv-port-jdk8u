@@ -563,7 +563,7 @@ class Assembler : public AbstractAssembler {
   void fcvt_w_d(Register rd, FloatRegister rs1) { emit_int32(encode_r_fp_to_gpr(0b1100001, fnoreg, rs1, 0b001, rd, OP_FP)); }
   void fcvt_l_d(Register rd, FloatRegister rs1) { emit_int32(encode_r_fp_to_gpr(0b1100001, as_FloatRegister(2), rs1, 0b001, rd, OP_FP)); }
   void fcvt_d_s(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0100001, fnoreg, rs1, 0b111, rd, OP_FP)); }
-  void fcvt_s_d(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0100000, fnoreg, rs1, 0b111, rd, OP_FP)); }
+  void fcvt_s_d(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0100000, as_FloatRegister(1), rs1, 0b111, rd, OP_FP)); }
 
   // Floating-point comparisons
   void feq_s(Register rd, FloatRegister rs1, FloatRegister rs2) { emit_int32(encode_r_fp_to_gpr(0b1010000, rs2, rs1, 0b010, rd, OP_FP)); }
