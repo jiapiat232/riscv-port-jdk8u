@@ -39,7 +39,9 @@ if [ -n "$LD_PRELOAD" ]; then
   PRELOAD_ARG="-E LD_PRELOAD=$LD_PRELOAD"
   unset LD_PRELOAD
 fi
-exec /workspace/docker/bin/qemu-riscv64-static -cpu rv64 -E LD_LIBRARY_PATH=/usr/riscv64-linux-gnu/lib $PRELOAD_ARG "$(dirname "$0")/$(basename "$0").bin" "$@"
+GUEST_LD_LIBRARY_PATH="/usr/riscv64-linux-gnu/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+unset LD_LIBRARY_PATH
+exec /workspace/docker/bin/qemu-riscv64-static -cpu rv64 -E LD_LIBRARY_PATH="$GUEST_LD_LIBRARY_PATH" $PRELOAD_ARG "$(dirname "$0")/$(basename "$0").bin" "$@"
 EOF
     chmod +x "$f"
   done

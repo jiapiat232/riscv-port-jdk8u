@@ -58,19 +58,25 @@ case "$OS" in
     ;;
 esac
 
-ARCH=`uname -m`
+ARCH=${VM_CPU:-`uname -m`}
+ld_cmd=ld
+if [ "$ARCH" = "riscv64" ]; then
+  gcc_cmd=`which riscv64-linux-gnu-gcc || which gcc`
+  ld_cmd=`which riscv64-linux-gnu-ld || which ld`
+  CFLAGBITS=""
+fi
 
 THIS_DIR=.
 
 cp ${TESTSRC}${FS}*.java ${THIS_DIR}
-${TESTJAVA}${FS}bin${FS}javac *.java
+${COMPILEJAVA}${FS}bin${FS}javac *.java
 
 $gcc_cmd ${CFLAGBITS} -fPIC -shared -c -o test.o \
     -I${TESTJAVA}${FS}include -I${TESTJAVA}${FS}include${FS}linux \
     ${TESTSRC}${FS}test.c
 
-ld -shared -z   execstack -o libtest-rwx.so test.o
-ld -shared -z noexecstack -o libtest-rw.so  test.o
+$ld_cmd -shared -z   execstack -o libtest-rwx.so test.o
+$ld_cmd -shared -z noexecstack -o libtest-rw.so  test.o
 
 
 LD_LIBRARY_PATH=${THIS_DIR}

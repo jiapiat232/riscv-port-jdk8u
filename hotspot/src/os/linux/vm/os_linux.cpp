@@ -3266,6 +3266,10 @@ bool os::remove_stack_guard_pages(char* addr, size_t size) {
   uintptr_t stack_extent, stack_base;
 
   if (os::is_primordial_thread()) {
+    unsigned char vec[1];
+    if (mincore(addr - os::vm_page_size(), os::vm_page_size(), vec) == 0) {
+      return os::commit_memory(addr, size, !ExecMem);
+    }
     return ::munmap(addr, size) == 0;
   }
 

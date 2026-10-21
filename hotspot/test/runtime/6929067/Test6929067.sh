@@ -55,8 +55,12 @@ fi
 # Architecture:
 # Translate uname output to JVM directory name, but permit testing
 # 32-bit x86 on an x64 platform.
-ARCH=`uname -m`
+ARCH=${VM_CPU:-`uname -m`}
 case "$ARCH" in
+  riscv64)
+    COMP_FLAG=""
+    gcc_cmd=`which riscv64-linux-gnu-gcc || which gcc`
+    ;;
   x86_64)
     if [ "$COMP_FLAG" = "-m32" ]; then
       ARCH=i386
@@ -126,9 +130,15 @@ echo "VM type: ${VMTYPE}"
 # for /usr/lib/`uname -m`-linux-gnu version ensure to add that path to below compilation.
 
 $gcc_cmd -DLINUX ${COMP_FLAG} -o invoke \
-    -I${COMPILEJAVA}/include -I${COMPILEJAVA}/include/linux \
-    -L${COMPILEJAVA}/jre/lib/${ARCH}/${VMTYPE} \
-    -ljvm -lpthread invoke.c
+    -I${TESTJAVA}/include -I${TESTJAVA}/include/linux \
+    -L${TESTJAVA}/jre/lib/${ARCH}/${VMTYPE} \
+    invoke.c -ljvm -lpthread
 
-./invoke
+if [ "$ARCH" = "riscv64" ] && [ -x /workspace/docker/bin/qemu-riscv64-static ]; then
+  GUEST_LD="/usr/riscv64-linux-gnu/lib:.:${TESTJAVA}/jre/lib/${ARCH}/${VMTYPE}"
+  unset LD_LIBRARY_PATH
+  /workspace/docker/bin/qemu-riscv64-static -cpu rv64 -L /usr/riscv64-linux-gnu -E LD_LIBRARY_PATH="${GUEST_LD}" ./invoke
+else
+  ./invoke
+fi
 exit $?
