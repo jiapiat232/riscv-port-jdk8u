@@ -47,11 +47,16 @@ case "$OS" in
   Linux)
     echo "Testing on Linux"
     gcc_cmd=`which gcc`
+    if [ "${VM_CPU}" = "riscv64" -a "`uname -m`" != "riscv64" ]; then
+        gcc_cmd=`which riscv64-linux-gnu-gcc`
+    fi
     if [ "x$gcc_cmd" = "x" ]; then
         echo "WARNING: gcc not found. Cannot execute test." 2>&1
         exit 0;
     fi
-    if [ "$VM_BITS" = "64" ]
+    if [ -f "${TESTJAVA}${FS}jre${FS}lib${FS}${VM_CPU}${FS}libjsig.so" ]; then
+        MY_LD_PRELOAD=${TESTJAVA}${FS}jre${FS}lib${FS}${VM_CPU}${FS}libjsig.so
+    elif [ "$VM_BITS" = "64" ]
     then
         MY_LD_PRELOAD=${TESTJAVA}${FS}jre${FS}lib${FS}amd64${FS}libjsig.so
     else

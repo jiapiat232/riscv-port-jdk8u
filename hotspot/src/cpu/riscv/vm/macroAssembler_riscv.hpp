@@ -296,7 +296,7 @@ class MacroAssembler: public Assembler {
   }
 
   static bool is_valid_riscv64_address(address addr) {
-    return ((uintptr_t)addr >> 47) == 0;
+    return ((uintptr_t)addr >> 48) == 0;
   }
 
   void ld_constant(Register dest, const Address &const_addr) {

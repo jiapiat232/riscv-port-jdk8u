@@ -503,8 +503,6 @@ class VirtualSpaceList : public CHeapObj<mtClass> {
   // Number of virtual spaces
   size_t _virtual_space_count;
 
-  ~VirtualSpaceList();
-
   VirtualSpaceNode* virtual_space_list() const { return _virtual_space_list; }
 
   void set_virtual_space_list(VirtualSpaceNode* v) {
@@ -528,6 +526,7 @@ class VirtualSpaceList : public CHeapObj<mtClass> {
  public:
   VirtualSpaceList(size_t word_size);
   VirtualSpaceList(ReservedSpace rs);
+  ~VirtualSpaceList();
 
   size_t free_bytes();
 
@@ -3880,6 +3879,7 @@ class TestMetaspaceAuxTest : AllStatic {
     size_t large_size = (size_t)(2*256*K + (os::vm_page_size()/BytesPerWord));
     large_size += (os::vm_page_size()/BytesPerWord);
     vs_list->get_new_chunk(large_size, 0);
+    delete vs_list;
   }
 
   static void test() {

@@ -62,9 +62,10 @@ void MacroAssembler::movptr_with_offset(Register Rd, address addr, int32_t &offs
   int64_t imm64 = (int64_t)addr;
   #ifndef PRODUCT
   {
-    // Check that address fits in 47-bit unsigned range or is -1 (Universe::non_oop_word)
-    assert(((uint64_t)imm64 >> 47) == 0 || imm64 == (int64_t)-1,
-           "bit 47 overflows in address constant for movptr");
+    // Check that address fits in 48-bit unsigned range (below 0x0000fffff0000000 where lui bit 31 is 0)
+    // or is -1 (Universe::non_oop_word)
+    assert((uint64_t)imm64 < (0x7ffff800ULL << 17) || imm64 == (int64_t)-1,
+           "48-bit address constant overflow in movptr");
   }
   #endif
   // Load upper 31 bits (use signed shift so imm64 == -1 produces imm = -1, upper = 0, lower = -1)
@@ -1817,7 +1818,7 @@ void MacroAssembler::encode_klass_not_null(Register dst, Register src, Register 
 
   Register rbase = dst;
   if (dst == src) rbase = tmp;
-  movptr(rbase, (intptr_t)Universe::narrow_klass_base());
+  li(rbase, (intptr_t)Universe::narrow_klass_base());
   sub(dst, src, rbase);
   if (Universe::narrow_klass_shift() != 0) {
     assert(LogKlassAlignmentInBytes == Universe::narrow_klass_shift(), "decode alg wrong");
@@ -1833,7 +1834,7 @@ void MacroAssembler::decode_klass_not_null(Register dst, Register src, Register 
   if (Universe::narrow_klass_base() != NULL) {
     Register rbase = dst;
     if (dst == src) rbase = tmp;
-    movptr(rbase, (intptr_t)Universe::narrow_klass_base());
+    li(rbase, (intptr_t)Universe::narrow_klass_base());
     if (Universe::narrow_klass_shift() != 0) {
       assert(LogKlassAlignmentInBytes == Universe::narrow_klass_shift(), "decode alg wrong");
       shift_left_add(dst, src, rbase, LogKlassAlignmentInBytes);

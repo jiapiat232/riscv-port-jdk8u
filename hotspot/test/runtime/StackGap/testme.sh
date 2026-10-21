@@ -44,12 +44,23 @@ then
 fi
 
 gcc_cmd=`which gcc`
+run_prefix=""
+TARGET_JDK="${COMPILEJAVA}"
+if [ "${VM_CPU}" = "riscv64" -a "`uname -m`" != "riscv64" ]; then
+    gcc_cmd=`which riscv64-linux-gnu-gcc`
+    TARGET_JDK="${TESTJAVA}"
+    if [ -x "/workspace/docker/bin/qemu-riscv64-static" ]; then
+        run_prefix="/workspace/docker/bin/qemu-riscv64-static -cpu rv64 -L /usr/riscv64-linux-gnu"
+    else
+        run_prefix="qemu-riscv64-static -L /usr/riscv64-linux-gnu"
+    fi
+fi
 if [ "x$gcc_cmd" = "x" ]; then
     echo "WARNING: gcc not found. Cannot execute test." 2>&1
     exit 0;
 fi
 
-LD_LIBRARY_PATH=.:${COMPILEJAVA}/jre/lib/${VM_CPU}/${VM_TYPE}:/usr/lib:$LD_LIBRARY_PATH
+LD_LIBRARY_PATH=.:${TARGET_JDK}/jre/lib/${VM_CPU}/${VM_TYPE}:/usr/riscv64-linux-gnu/lib:/usr/lib:$LD_LIBRARY_PATH
 export LD_LIBRARY_PATH
 
 cp ${TESTSRC}${FS}exestack-gap.c .
@@ -62,10 +73,11 @@ cp ${TESTCLASSES}${FS}T.class .
 # for /usr/lib/`uname -m`-linux-gnu version ensure to add that path to below compilation.
 
 $gcc_cmd -DLINUX ${CFLAGBITS} -o stack-gap \
-    -I${COMPILEJAVA}/include -I${COMPILEJAVA}/include/linux \
-    -L${COMPILEJAVA}/jre/lib/${VM_CPU}/${VM_TYPE} \
+    -I${TARGET_JDK}/include -I${TARGET_JDK}/include/linux \
+    -L${TARGET_JDK}/jre/lib/${VM_CPU}/${VM_TYPE} \
+    -Wl,-rpath,${TARGET_JDK}/jre/lib/${VM_CPU}/${VM_TYPE} \
     exestack-gap.c \
     -ljvm -lpthread
 
-./stack-gap || exit $?
-./stack-gap -XX:+DisablePrimordialThreadGuardPages || exit $?
+$run_prefix ./stack-gap || exit $?
+$run_prefix ./stack-gap -XX:+DisablePrimordialThreadGuardPages || exit $?
