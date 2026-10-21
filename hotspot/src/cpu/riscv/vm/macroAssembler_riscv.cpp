@@ -1783,14 +1783,13 @@ void MacroAssembler::load_sized_value(Register dst, Address src, size_t size_in_
 // -------------------------------------------------------------
 void MacroAssembler::null_check(Register reg, int offset) {
   if (needs_explicit_null_check(offset)) {
-    // Explicit null check
-    Label L;
-    bne(reg, zr, L);
-    stop("NullPointerException");
-    bind(L);
-  } else {
-    // Implicit null check: touch address 0(reg)
+    // provoke OS NULL exception if reg = NULL by
+    // accessing M[reg] w/o changing any registers
+    // NOTE: this is plenty to provoke a segv
     ld(zr, Address(reg, 0));
+  } else {
+    // nothing to do, (later) access of M[reg + offset]
+    // will provoke OS NULL exception if reg = NULL
   }
 }
 
