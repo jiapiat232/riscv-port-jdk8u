@@ -1141,7 +1141,12 @@ void LIR_Assembler::emit_branch(LIR_Condition cmp_flag, LIR_Opr cmp1, LIR_Opr cm
     Register op2 = noreg;
     if (cmp1->is_constant()) {
       const2reg_helper(cmp1);
-      op1 = t0;
+      if (cmp2->is_constant()) {
+        __ mv(t1, t0);
+        op1 = t1;
+      } else {
+        op1 = t0;
+      }
     } else {
       assert(cmp1->is_single_cpu() || cmp1->is_double_cpu(), "expect single or double register");
       op1 = as_reg(cmp1);
@@ -1153,7 +1158,6 @@ void LIR_Assembler::emit_branch(LIR_Condition cmp_flag, LIR_Opr cmp1, LIR_Opr cm
       assert(cmp2->is_single_cpu() || cmp2->is_double_cpu(), "expect single or double register");
       op2 = as_reg(cmp2);
     }
-    assert_different_registers(op1, op2);
 
     switch (cmp_flag) {
       case lir_cond_equal:        __ beq(op1, op2, label, is_far); break;

@@ -1818,7 +1818,8 @@ void MacroAssembler::encode_klass_not_null(Register dst, Register src, Register 
   }
 
   Register rbase = dst;
-  if (dst == src) rbase = tmp;
+  if (dst == src) rbase = (src == tmp) ? (tmp == t0 ? t1 : t0) : tmp;
+  assert_different_registers(src, rbase);
   li(rbase, (intptr_t)Universe::narrow_klass_base());
   sub(dst, src, rbase);
   if (Universe::narrow_klass_shift() != 0) {
@@ -1833,15 +1834,21 @@ void MacroAssembler::decode_klass_not_null(Register r) {
 
 void MacroAssembler::decode_klass_not_null(Register dst, Register src, Register tmp) {
   if (Universe::narrow_klass_base() != NULL) {
-    Register rbase = dst;
-    if (dst == src) rbase = tmp;
-    li(rbase, (intptr_t)Universe::narrow_klass_base());
+    if (dst != src && Universe::narrow_klass_shift() == 0) {
+      li(dst, (intptr_t)Universe::narrow_klass_base());
+      add(dst, src, dst);
+      return;
+    }
+    Register rbase = (dst == tmp) ? (tmp == t0 ? t1 : t0) : tmp;
+    assert_different_registers(dst, rbase);
     if (Universe::narrow_klass_shift() != 0) {
       assert(LogKlassAlignmentInBytes == Universe::narrow_klass_shift(), "decode alg wrong");
-      shift_left_add(dst, src, rbase, LogKlassAlignmentInBytes);
-    } else {
-      add(dst, src, rbase);
+      slli(dst, src, LogKlassAlignmentInBytes);
+    } else if (dst != src) {
+      mv(dst, src);
     }
+    li(rbase, (intptr_t)Universe::narrow_klass_base());
+    add(dst, dst, rbase);
   } else {
     if (Universe::narrow_klass_shift() != 0) {
       assert(LogKlassAlignmentInBytes == Universe::narrow_klass_shift(), "decode alg wrong");

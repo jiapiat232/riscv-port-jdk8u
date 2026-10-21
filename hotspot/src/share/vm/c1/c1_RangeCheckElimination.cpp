@@ -77,7 +77,9 @@ RangeCheckEliminator::RangeCheckEliminator(IR *ir) :
   TRACE_RANGE_CHECK_ELIMINATION(
     tty->print_cr("Verification of IR . . .");
   );
-  Verification verification(ir);
+  ASSERT_RANGE_CHECK_ELIMINATION(
+    Verification verification(ir);
+  );
 #endif
 
   // Set process block flags
