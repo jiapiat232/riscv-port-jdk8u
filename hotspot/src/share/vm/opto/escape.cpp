@@ -1059,8 +1059,9 @@ void ConnectionGraph::process_call_arguments(CallNode *call) {
       const TypeTuple* d = call->tf()->domain();
       for (uint i = TypeFunc::Parms; i < d->cnt(); i++) {
         const Type* at = d->field_at(i);
-        if (at->isa_oopptr() != NULL) {
-          Node* arg = call->in(i);
+        Node* arg = call->in(i);
+        const Type* aat = _igvn->type(arg);
+        if (!arg->is_top() && at->isa_ptr() != NULL && aat->isa_ptr() != NULL) {
           if (arg->is_AddP()) {
             arg = get_addp_base(arg);
           }

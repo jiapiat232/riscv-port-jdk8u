@@ -2533,8 +2533,8 @@ void TemplateTable::prepare_invoke(int byte_no,
     __ test_bit(t0, flags, ConstantPoolCacheEntry::has_appendix_shift);
     __ beqz(t0, L_no_push);
     assert(ConstantPoolCacheEntry::_indy_resolved_references_appendix_offset == 0, "appendix expected at index+0");
-    __ load_resolved_reference_at_index(t0, index);
-    __ push(t0);
+    __ load_resolved_reference_at_index(recv, index);
+    __ push(recv);
     __ bind(L_no_push);
   }
 

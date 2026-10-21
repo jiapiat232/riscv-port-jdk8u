@@ -1071,8 +1071,8 @@ static address get_target_of_movptr(address insn_addr) {
 }
 
 static address get_target_of_li32(address insn_addr) {
-  int64_t target = Assembler::sextract(((unsigned*)insn_addr)[0], 31, 12) << 12; // lui
-  target += Assembler::sextract(((unsigned*)insn_addr)[1], 31, 20);              // addiw
+  intptr_t target = (((int64_t)Assembler::sextract(((unsigned*)insn_addr)[0], 31, 12)) & 0xfffff) << 12; // lui
+  target += ((int64_t)Assembler::sextract(((unsigned*)insn_addr)[1], 31, 20));                           // addiw
   return (address)target;
 }
 
@@ -2863,7 +2863,7 @@ void MacroAssembler::movoop(Register dst, jobject obj, bool immediate) {
   }
 }
 
-// Move a narrow oop into a register (2-instruction patchable li32: lui + addiw)
+// Move a narrow oop into a register (2-instruction patchable li32: lui + addiw, followed by zext_w)
 void MacroAssembler::set_narrow_oop(Register dst, jobject obj) {
   assert(UseCompressedOops, "should only be used for compressed oops");
   assert(oop_recorder() != NULL, "this assembler needs an OopRecorder");
@@ -2883,9 +2883,10 @@ void MacroAssembler::set_narrow_oop(Register dst, jobject obj) {
   } else {
     li32(dst, (int32_t)oopDesc::encode_heap_oop(JNIHandles::resolve(obj)));
   }
+  zext_w(dst, dst);
 }
 
-// Move a narrow klass pointer into a register (2-instruction patchable li32: lui + addiw)
+// Move a narrow klass pointer into a register (2-instruction patchable li32: lui + addiw, followed by zext_w)
 void MacroAssembler::set_narrow_klass(Register dst, Klass* k) {
   assert(UseCompressedClassPointers, "should only be used for compressed header");
   assert(oop_recorder() != NULL, "this assembler needs an OopRecorder");
@@ -2897,6 +2898,7 @@ void MacroAssembler::set_narrow_klass(Register dst, Klass* k) {
   InstructionMark im(this);
   code_section()->relocate(pc(), rspec);
   li32(dst, (int32_t)encoded_k);
+  zext_w(dst, dst);
 }
 
 Address MacroAssembler::argument_address(RegisterOrConstant arg_slot,

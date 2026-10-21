@@ -293,7 +293,7 @@ void InterpreterMacroAssembler::get_cache_index_at_bcp(Register index, int bcp_o
     load_unsigned_short(index, Address(xbcp, bcp_offset));
   } else if (index_size == sizeof(u4)) {
     assert(EnableInvokeDynamic, "giant index used only for JSR 292");
-    lwu(index, Address(xbcp, bcp_offset));
+    lw(index, Address(xbcp, bcp_offset));
     // Check if the secondary index definition is still ~x, otherwise
     // we have to change the following assembler code to calculate the
     // plain index.
@@ -339,6 +339,7 @@ void InterpreterMacroAssembler::get_method_counters(Register method, Register mc
 }
 
 void InterpreterMacroAssembler::load_resolved_reference_at_index(Register result, Register index) {
+  assert_different_registers(result, index, t0);
   get_constant_pool(result);
   ld(result, Address(result, ConstantPool::resolved_references_offset_in_bytes()));
   ld(result, Address(result, 0));
