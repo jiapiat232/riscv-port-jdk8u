@@ -12,42 +12,46 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 export PATH="$HOME/.docker/bin:/usr/local/bin:$PATH"
 IMAGE_NAME="jdk8u-riscv-builder:latest"
+DEBUG_LEVEL="${DEBUG_LEVEL:-fastdebug}"
+CONF_NAME="linux-riscv64-normal-server-${DEBUG_LEVEL}"
+case "${DEBUG_LEVEL}" in
+  slowdebug) HOTSPOT_SUBDIR="debug" ;;
+  fastdebug) HOTSPOT_SUBDIR="fastdebug" ;;
+  release)   HOTSPOT_SUBDIR="product" ;;
+  *)         HOTSPOT_SUBDIR="${DEBUG_LEVEL}" ;;
+esac
 
 # Sync latest libjvm.so into j2sdk-image and j2re-image
-if [ -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/hotspot/linux_riscv64_compiler2/debug/libjvm.so" ]; then
-  cp -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/hotspot/linux_riscv64_compiler2/debug/libjvm.so" \
-        "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/jre/lib/riscv64/server/libjvm.so"
-  cp -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/hotspot/linux_riscv64_compiler2/debug/libjvm.so" \
-        "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2re-image/lib/riscv64/server/libjvm.so"
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/riscv64/server/libjvm.so"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/riscv64/server/libjvm.so"
 fi
 
+# Ensure clean QEMU guest sysroot with only /lib symlink (no /bin shadow)
+mkdir -p "${REPO_ROOT}/build/riscv64-sysroot"
+ln -sfn /usr/riscv64-linux-gnu/lib "${REPO_ROOT}/build/riscv64-sysroot/lib"
+
 # Ensure j2sdk-image/bin/* and jre/bin/* ELF binaries are wrapped with qemu-riscv64-static -cpu rv64
-for dir in "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/bin" \
-           "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/jre/bin"; do
+for dir in "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/bin" \
+           "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/bin" \
+           "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/bin"; do
+  [ -d "$dir" ] || continue
   for f in "$dir"/*; do
     [ -f "$f" ] || continue
     case "$f" in
-      *.bin|*.cgi) continue ;;
+      *.bin|*.cgi|java-rmi.cgi) continue ;;
     esac
     if [ ! -f "${f}.bin" ]; then
       mv "$f" "${f}.bin"
     fi
-    cat << 'EOF' > "$f"
-#!/bin/sh
-PRELOAD_ARG=""
-if [ -n "$LD_PRELOAD" ]; then
-  PRELOAD_ARG="-E LD_PRELOAD=$LD_PRELOAD"
-  unset LD_PRELOAD
-fi
-GUEST_LD_LIBRARY_PATH="/usr/riscv64-linux-gnu/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-unset LD_LIBRARY_PATH
-exec /workspace/docker/bin/qemu-riscv64-static -cpu rv64 -E LD_LIBRARY_PATH="$GUEST_LD_LIBRARY_PATH" $PRELOAD_ARG "$(dirname "$0")/$(basename "$0").bin" "$@"
-EOF
+    cp -f "${REPO_ROOT}/docker/bin/qemu-riscv64-wrapper" "$f"
     chmod +x "$f"
   done
 done
 
-echo "==> Running jtreg inside container..."
+echo "==> Running jtreg inside container (CONF=${CONF_NAME})..."
 docker run --rm \
   -v "${REPO_ROOT}:/workspace" \
   -w /workspace \
@@ -56,11 +60,20 @@ docker run --rm \
     set -euo pipefail
     export JT_JAVA="/usr/lib/jvm/java-8-openjdk-arm64/bin/java"
     COMPILE_JDK="/usr/lib/jvm/java-8-openjdk-arm64"
-    TEST_JDK="/workspace/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image"
+    TEST_JDK="/workspace/build/'"${CONF_NAME}"'/images/j2sdk-image"
     JTREG_BIN="/workspace/docker/jtreg/jtreg/bin/jtreg"
-    WORK_DIR="/workspace/build/jtreg-work"
-    REPORT_DIR="/workspace/build/jtreg-report"
-    mkdir -p "${WORK_DIR}" "${REPORT_DIR}"
+    SUITE_SUFFIX=""
+    for arg in "$@"; do
+      case "$arg" in
+        jdk/test*|*/jdk/test*) SUITE_SUFFIX="-jdk" ; break ;;
+        langtools/test*|*/langtools/test*) SUITE_SUFFIX="-langtools" ; break ;;
+      esac
+    done
+    WORK_DIR="/tmp/jtreg-work${SUITE_SUFFIX}"
+    HOST_WORK_DIR="/workspace/build/jtreg-work${SUITE_SUFFIX}"
+    REPORT_DIR="/workspace/build/jtreg-report${SUITE_SUFFIX}"
+    mkdir -p "${WORK_DIR}" "${HOST_WORK_DIR}" "${REPORT_DIR}"
+    set +e
     "${JTREG_BIN}" \
       -w:"${WORK_DIR}" \
       -r:"${REPORT_DIR}" \
@@ -74,4 +87,7 @@ docker run --rm \
       -ignore:quiet \
       -vmoption:-Xmx512m \
       "$@"
+    JTREG_EXIT=$?
+    cp -rf "${WORK_DIR}"/* "${HOST_WORK_DIR}"/ 2>/dev/null || true
+    exit ${JTREG_EXIT}
   ' -- "$@"
