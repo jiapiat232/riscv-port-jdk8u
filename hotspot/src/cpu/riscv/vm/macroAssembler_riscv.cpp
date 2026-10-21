@@ -382,17 +382,34 @@ void MacroAssembler::fsw(FloatRegister src, Address adr, Register tmp) {
 // -------------------------------------------------------------
 void MacroAssembler::build_frame(int framesize) {
   assert(framesize >= 16 && (framesize % 16) == 0, "frame size must be 16-byte aligned");
-  addi(sp, sp, -framesize);
-  sd(ra, Address(sp, framesize - 8));
-  sd(fp, Address(sp, framesize - 16));
-  addi(fp, sp, framesize);
+  if (is_simm12(framesize)) {
+    addi(sp, sp, -framesize);
+    sd(ra, Address(sp, framesize - 8));
+    sd(fp, Address(sp, framesize - 16));
+    addi(fp, sp, framesize);
+  } else {
+    li(t0, framesize);
+    sub(sp, sp, t0);
+    add(t0, sp, t0);
+    sd(ra, Address(t0, -8));
+    sd(fp, Address(t0, -16));
+    mv(fp, t0);
+  }
 }
 
 void MacroAssembler::remove_frame(int framesize) {
   assert(framesize >= 16 && (framesize % 16) == 0, "frame size must be 16-byte aligned");
-  ld(ra, Address(sp, framesize - 8));
-  ld(fp, Address(sp, framesize - 16));
-  addi(sp, sp, framesize);
+  if (is_simm12(framesize)) {
+    ld(ra, Address(sp, framesize - 8));
+    ld(fp, Address(sp, framesize - 16));
+    addi(sp, sp, framesize);
+  } else {
+    li(t0, framesize);
+    add(t0, sp, t0);
+    ld(ra, Address(t0, -8));
+    ld(fp, Address(t0, -16));
+    mv(sp, t0);
+  }
 }
 
 void MacroAssembler::bang_stack_with_offset(int offset) {
@@ -771,6 +788,10 @@ void MacroAssembler::la(Register Rd, const Address& adr) {
   } else {
     if (adr.is_simm12()) {
       addi(Rd, adr.base(), adr.offset());
+    } else if (Rd == adr.base()) {
+      assert_different_registers(Rd, t0);
+      li(t0, adr.offset());
+      add(Rd, adr.base(), t0);
     } else {
       li(Rd, adr.offset());
       add(Rd, adr.base(), Rd);
@@ -2243,11 +2264,17 @@ void MacroAssembler::lookup_interface_method(Register recv_klass,
     if (itable_index.is_register()) {
       slli(t0, itable_index.as_register(), 3);
       add(recv_klass, recv_klass, t0);
+      if (itentry_off) {
+        addi(recv_klass, recv_klass, itentry_off);
+      }
     } else {
-      addi(recv_klass, recv_klass, itable_index.as_constant() * wordSize);
-    }
-    if (itentry_off) {
-      addi(recv_klass, recv_klass, itentry_off);
+      int offset = itable_index.as_constant() * wordSize + itentry_off;
+      if (is_simm12(offset)) {
+        addi(recv_klass, recv_klass, offset);
+      } else {
+        li(t0, offset);
+        add(recv_klass, recv_klass, t0);
+      }
     }
   }
 

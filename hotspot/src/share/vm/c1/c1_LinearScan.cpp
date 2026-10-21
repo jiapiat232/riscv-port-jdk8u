@@ -1456,39 +1456,34 @@ int LinearScan::interval_cmp(Interval** a, Interval** b) {
 #ifndef PRODUCT
 bool LinearScan::is_sorted(IntervalArray* intervals) {
   int from = -1;
-  int i, j;
-  for (i = 0; i < intervals->length(); i ++) {
-    Interval* it = intervals->at(i);
-    if (it != NULL) {
-      if (from > it->from()) {
-        assert(false, "");
-        return false;
-      }
-      from = it->from();
+  int len = intervals->length();
+  int max_reg = interval_count();
+  ResourceMark rm;
+  BitMap seen(max_reg);
+  seen.clear();
+
+  for (int j = 0; j < len; j++) {
+    Interval* it = intervals->at(j);
+    assert(it != NULL, "sorted intervals must not contain NULL");
+    if (from > it->from()) {
+      assert(false, "");
+      return false;
     }
+    from = it->from();
+
+    int reg = it->reg_num();
+    assert(reg >= 0 && reg < max_reg && interval_at(reg) == it, "lists do not contain same intervals");
+    assert(!seen.at(reg), "duplicate interval in sorted list");
+    seen.set_bit(reg);
   }
 
-  // check in both directions if sorted list and unsorted list contain same intervals
-  for (i = 0; i < interval_count(); i++) {
+  int non_null_count = 0;
+  for (int i = 0; i < max_reg; i++) {
     if (interval_at(i) != NULL) {
-      int num_found = 0;
-      for (j = 0; j < intervals->length(); j++) {
-        if (interval_at(i) == intervals->at(j)) {
-          num_found++;
-        }
-      }
-      assert(num_found == 1, "lists do not contain same intervals");
+      non_null_count++;
     }
   }
-  for (j = 0; j < intervals->length(); j++) {
-    int num_found = 0;
-    for (i = 0; i < interval_count(); i++) {
-      if (interval_at(i) == intervals->at(j)) {
-        num_found++;
-      }
-    }
-    assert(num_found == 1, "lists do not contain same intervals");
-  }
+  assert(non_null_count == len, "lists do not contain same intervals");
 
   return true;
 }
@@ -3189,8 +3184,10 @@ void LinearScan::verify() {
 }
 
 void LinearScan::verify_intervals() {
+  ResourceMark rm;
   int len = interval_count();
   bool has_error = false;
+  IntervalsList reg_lists(256);
 
   for (int i = 0; i < len; i++) {
     Interval* i1 = interval_at(i);
@@ -3235,24 +3232,34 @@ void LinearScan::verify_intervals() {
       }
     }
 
-    for (int j = i + 1; j < len; j++) {
-      Interval* i2 = interval_at(j);
-      if (i2 == NULL) continue;
+    // special intervals that are created in MoveResolver
+    // -> ignore them because the range information has no meaning there
+    if (i1->from() == 1 && i1->to() == 2) continue;
 
-      // special intervals that are created in MoveResolver
-      // -> ignore them because the range information has no meaning there
-      if (i1->from() == 1 && i1->to() == 2) continue;
-      if (i2->from() == 1 && i2->to() == 2) continue;
+    int i1_from = i1->from();
+    int i1_to = i1->to();
+    int regs[2] = { i1->assigned_reg(), i1->assigned_regHi() };
 
-      int r1 = i1->assigned_reg();
-      int r1Hi = i1->assigned_regHi();
-      int r2 = i2->assigned_reg();
-      int r2Hi = i2->assigned_regHi();
-      if (i1->intersects(i2) && (r1 == r2 || r1 == r2Hi || (r1Hi != any_reg && (r1Hi == r2 || r1Hi == r2Hi)))) {
-        tty->print_cr("Intervals %d and %d overlap and have the same register assigned", i1->reg_num(), i2->reg_num());
-        i1->print(); tty->cr();
-        i2->print(); tty->cr();
-        has_error = true;
+    for (int k = 0; k < 2; k++) {
+      int r = regs[k];
+      if (r != any_reg && r >= 0) {
+        IntervalList* list = reg_lists.at_grow(r, NULL);
+        if (list == NULL) {
+          list = new IntervalList(4);
+          reg_lists.at_put(r, list);
+        } else {
+          int list_len = list->length();
+          for (int m = 0; m < list_len; m++) {
+            Interval* i2 = list->at(m);
+            if (i1 != i2 && i1_to > i2->from() && i2->to() > i1_from && i1->intersects(i2)) {
+              tty->print_cr("Intervals %d and %d overlap and have the same register assigned", i2->reg_num(), i1->reg_num());
+              i2->print(); tty->cr();
+              i1->print(); tty->cr();
+              has_error = true;
+            }
+          }
+        }
+        list->append(i1);
       }
     }
   }
@@ -4548,7 +4555,7 @@ void Interval::print(outputStream* out) const {
       opr = LIR_OprFact::single_xmm(assigned_reg() - pd_first_xmm_reg);
 #endif
     } else {
-#if !defined(AARCH64)
+#if !defined(AARCH64) && !defined(RISCV)
       ShouldNotReachHere();
 #endif
     }

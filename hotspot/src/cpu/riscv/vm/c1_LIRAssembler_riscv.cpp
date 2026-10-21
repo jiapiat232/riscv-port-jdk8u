@@ -196,16 +196,24 @@ Address LIR_Assembler::as_Address(LIR_Address* addr, Register tmp) {
       index = index_opr->as_register_lo();
     }
     assert_different_registers(base, tmp);
-    if (scale != 0) {
-      __ shadd(tmp, index, base, tmp, scale);
-    } else {
-      __ add(tmp, base, index);
-    }
     intptr_t addr_offset = intptr_t(addr->disp());
     if (Assembler::is_simm12(addr_offset)) {
+      if (scale != 0) {
+        __ shadd(tmp, index, base, tmp, scale);
+      } else {
+        __ add(tmp, base, index);
+      }
       return Address(tmp, addr_offset);
     } else {
-      __ add(tmp, tmp, addr_offset);
+      assert_different_registers(index, tmp);
+      if (scale == 0) {
+        __ mv(tmp, addr_offset);
+        __ add(tmp, base, tmp);
+        __ add(tmp, tmp, index);
+      } else {
+        __ shadd(tmp, index, base, tmp, scale);
+        __ add(tmp, tmp, addr_offset, t1);
+      }
       return Address(tmp, 0);
     }
   } else if (index_opr->is_constant()) {
@@ -726,10 +734,11 @@ void LIR_Assembler::const2mem(LIR_Opr src, LIR_Opr dest, BasicType type, CodeEmi
       insn = &MacroAssembler::sd;  // unreachable
   }
 
+  Address dst_addr = as_Address(to_addr, t0);
   if (info != NULL) {
     add_debug_info_for_null_check_here(info);
   }
-  (_masm->*insn)(zr, as_Address(to_addr, t0), t0);
+  (_masm->*insn)(zr, dst_addr, t0);
 }
 
 void LIR_Assembler::reg2reg(LIR_Opr src, LIR_Opr dest) {
@@ -821,6 +830,8 @@ void LIR_Assembler::reg2mem(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
     return;
   }
 
+  Address dst_addr = (type == T_LONG) ? as_Address_lo(to_addr) : as_Address(to_addr);
+
   if (is_reference_type(type)) {
     __ verify_oop(src->as_register());
 
@@ -834,21 +845,21 @@ void LIR_Assembler::reg2mem(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
   int null_check_here = code_offset();
   switch (type) {
     case T_FLOAT: {
-      __ fsw(src->as_float_reg(), as_Address(to_addr));
+      __ fsw(src->as_float_reg(), dst_addr);
       break;
     }
 
     case T_DOUBLE: {
-      __ fsd(src->as_double_reg(), as_Address(to_addr));
+      __ fsd(src->as_double_reg(), dst_addr);
       break;
     }
 
     case T_ARRAY:   // fall through
     case T_OBJECT:  // fall through
       if (UseCompressedOops && !wide) {
-        __ sw(compressed_src, as_Address(to_addr));
+        __ sw(compressed_src, dst_addr);
       } else {
-        __ sd(compressed_src, as_Address(to_addr));
+        __ sd(compressed_src, dst_addr);
       }
       break;
     case T_METADATA:
@@ -857,29 +868,29 @@ void LIR_Assembler::reg2mem(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
       // compressed klass ptrs: T_METADATA can be a compressed klass
       // ptr or a 64 bit method pointer.
       ShouldNotReachHere();
-      __ sd(src->as_register(), as_Address(to_addr));
+      __ sd(src->as_register(), dst_addr);
       break;
     case T_ADDRESS:
-      __ sd(src->as_register(), as_Address(to_addr));
+      __ sd(src->as_register(), dst_addr);
       break;
     case T_INT:
-      __ sw(src->as_register(), as_Address(to_addr));
+      __ sw(src->as_register(), dst_addr);
       break;
 
     case T_LONG: {
-      __ sd(src->as_register_lo(), as_Address_lo(to_addr));
+      __ sd(src->as_register_lo(), dst_addr);
       break;
     }
 
     case T_BYTE:    // fall through
     case T_BOOLEAN: {
-      __ sb(src->as_register(), as_Address(to_addr));
+      __ sb(src->as_register(), dst_addr);
       break;
     }
 
     case T_CHAR:    // fall through
     case T_SHORT:
-      __ sh(src->as_register(), as_Address(to_addr));
+      __ sh(src->as_register(), dst_addr);
       break;
 
     default:
@@ -975,62 +986,64 @@ void LIR_Assembler::mem2reg(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
     return;
   }
 
+  Address src_addr = (type == T_LONG) ? as_Address_lo(from_addr) : as_Address(from_addr);
+
   if (info != NULL) {
     add_debug_info_for_null_check_here(info);
   }
   int null_check_here = code_offset();
   switch (type) {
     case T_FLOAT: {
-      __ flw(dest->as_float_reg(), as_Address(from_addr));
+      __ flw(dest->as_float_reg(), src_addr);
       break;
     }
 
     case T_DOUBLE: {
-      __ fld(dest->as_double_reg(), as_Address(from_addr));
+      __ fld(dest->as_double_reg(), src_addr);
       break;
     }
 
     case T_ARRAY:   // fall through
     case T_OBJECT:  // fall through
       if (UseCompressedOops && !wide) {
-        __ lwu(dest->as_register(), as_Address(from_addr));
+        __ lwu(dest->as_register(), src_addr);
       } else {
-        __ ld(dest->as_register(), as_Address(from_addr));
+        __ ld(dest->as_register(), src_addr);
       }
       break;
     case T_METADATA:
       ShouldNotReachHere();
-      __ ld(dest->as_register(), as_Address(from_addr));
+      __ ld(dest->as_register(), src_addr);
       break;
     case T_ADDRESS:
       if (UseCompressedClassPointers && addr->disp() == oopDesc::klass_offset_in_bytes()) {
-        __ lwu(dest->as_register(), as_Address(from_addr));
+        __ lwu(dest->as_register(), src_addr);
       } else {
-        __ ld(dest->as_register(), as_Address(from_addr));
+        __ ld(dest->as_register(), src_addr);
       }
       break;
     case T_INT:
-      __ lw(dest->as_register(), as_Address(from_addr));
+      __ lw(dest->as_register(), src_addr);
       break;
 
     case T_LONG: {
-      __ ld(dest->as_register_lo(), as_Address_lo(from_addr));
+      __ ld(dest->as_register_lo(), src_addr);
       break;
     }
 
     case T_BYTE:
-      __ lb(dest->as_register(), as_Address(from_addr));
+      __ lb(dest->as_register(), src_addr);
       break;
     case T_BOOLEAN: {
-      __ lbu(dest->as_register(), as_Address(from_addr));
+      __ lbu(dest->as_register(), src_addr);
       break;
     }
 
     case T_CHAR:
-      __ lhu(dest->as_register(), as_Address(from_addr));
+      __ lhu(dest->as_register(), src_addr);
       break;
     case T_SHORT:
-      __ lh(dest->as_register(), as_Address(from_addr));
+      __ lh(dest->as_register(), src_addr);
       break;
 
     default:

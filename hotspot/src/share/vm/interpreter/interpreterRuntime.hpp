@@ -156,8 +156,8 @@ class InterpreterRuntime: AllStatic {
                                         Method* method,
                                         intptr_t* from, intptr_t* to);
 
-#if defined(IA32) || defined(AMD64) || defined(ARM) || defined(AARCH64)
-  // Popframe support (only needed on x86, AMD64 and ARM)
+#if defined(IA32) || defined(AMD64) || defined(ARM) || defined(AARCH64) || defined(RISCV)
+  // Popframe support (only needed on x86, AMD64, ARM, AARCH64 and RISCV)
   static void popframe_move_outgoing_args(JavaThread* thread, void* src_address, void* dest_address);
 #endif
 

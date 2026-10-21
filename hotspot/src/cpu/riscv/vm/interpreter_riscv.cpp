@@ -215,9 +215,11 @@ address InterpreterGenerator::generate_empty_entry(void) {
   // If safepoint check is needed, generate full normal interpreter entry
   Label slow_path;
   {
-    address poll_address = os::get_polling_page();
-    __ movptr(t0, (intptr_t)poll_address);
-    __ lw(t1, Address(t0, 0)); // Global polling page read check
+    assert(SafepointSynchronize::_not_synchronized == 0,
+           "SafepointSynchronize::_not_synchronized");
+    __ movptr(t0, (intptr_t)SafepointSynchronize::address_of_state());
+    __ lwu(t1, Address(t0, 0));
+    __ bnez(t1, slow_path);
   }
 
   __ mv(sp, x19_sender_sp);

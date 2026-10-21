@@ -460,7 +460,7 @@ RuntimeStub* SharedRuntime::generate_resolve_blob(address destination, const cha
   __ jmp(StubRoutines::forward_exception_entry());
 
   masm->flush();
-  return RuntimeStub::new_runtime_stub(name, &buffer, frame_complete, frame_size_in_words, oop_maps, false);
+  return RuntimeStub::new_runtime_stub(name, &buffer, frame_complete, frame_size_in_words, oop_maps, true);
 }
 
 // -------------------------------------------------------------

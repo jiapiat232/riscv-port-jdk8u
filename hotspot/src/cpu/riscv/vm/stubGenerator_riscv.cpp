@@ -339,8 +339,8 @@ class StubGenerator: public StubCodeGenerator {
     }
 #endif
 
-    // Save throwing PC across VM call in callee-saved x9
-    __ mv(x9, ra);
+    // Save throwing PC across VM call on stack (must NOT clobber callee-saved x9!)
+    __ push_reg(RegSet::of(ra), sp);
 
     // Call runtime to find handler address
     __ call_VM_leaf(CAST_FROM_FN_PTR(address,
@@ -350,8 +350,8 @@ class StubGenerator: public StubCodeGenerator {
     // Handler returned in a0; move to t1
     __ mv(t1, a0);
     // Restore throwing PC
-    __ mv(ra, x9);
-    __ mv(a3, x9);
+    __ pop_reg(RegSet::of(ra), sp);
+    __ mv(a3, ra);
 
     // Load exception and clear pending exception
     __ ld(a0, Address(xthread, in_bytes(Thread::pending_exception_offset())));
@@ -360,6 +360,7 @@ class StubGenerator: public StubCodeGenerator {
     // Jump to exception handler:
     //   a0: exception oop
     //   a3: throwing pc
+    //   ra: throwing pc
     //   t1: handler pc
     __ jalr(zr, t1, 0);
 
@@ -369,14 +370,19 @@ class StubGenerator: public StubCodeGenerator {
   // -------------------------------------------------------------
   // Throw Exception Helper
   // -------------------------------------------------------------
+#undef __
+#define __ masm->
+
   address generate_throw_exception(const char* name,
                                    address runtime_entry,
                                    Register arg1 = noreg,
                                    Register arg2 = noreg) {
     enum layout {
       fp_off = 0,
-      ra_off = 1,
-      framesize = 2
+      fp_off2,
+      return_off,
+      return_off2,
+      framesize // inclusive of return address, in 4-byte compiler stack slots
     };
 
     int insts_size = 512;
@@ -391,8 +397,8 @@ class StubGenerator: public StubCodeGenerator {
     __ enter();
     int frame_complete = __ pc() - start;
 
-    address the_pc = __ pc();
-    __ set_last_Java_frame(sp, fp, (address)NULL, t0);
+    Label retaddr;
+    __ set_last_Java_frame(sp, fp, retaddr, t0);
 
     // Set arguments
     if (arg1 != noreg) {
@@ -404,10 +410,11 @@ class StubGenerator: public StubCodeGenerator {
     }
     __ mv(c_rarg0, xthread);
     __ call(runtime_entry);
+    __ bind(retaddr);
 
-    // Generate oop map
+    // Generate oop map (framesize in 4-byte compiler stack slots)
     OopMap* map = new OopMap(framesize, 0);
-    oop_maps->add_gc_map(the_pc - start, map);
+    oop_maps->add_gc_map(__ pc() - start, map);
 
     __ reset_last_Java_frame(true);
     __ leave();
@@ -420,16 +427,21 @@ class StubGenerator: public StubCodeGenerator {
     __ bind(L);
 #endif
 
-    __ jmp(StubRoutines::forward_exception_entry());
+    __ far_jump(RuntimeAddress(StubRoutines::forward_exception_entry()));
+
+    masm->flush();
 
     RuntimeStub* stub =
       RuntimeStub::new_runtime_stub(name,
                                     &code,
                                     frame_complete,
-                                    framesize,
+                                    (framesize >> (LogBytesPerWord - LogBytesPerInt)),
                                     oop_maps, false);
     return stub->entry_point();
   }
+
+#undef __
+#define __ _masm->
 
   // -------------------------------------------------------------
   // Verify OOP Stub
@@ -636,10 +648,13 @@ class StubGenerator: public StubCodeGenerator {
   // -------------------------------------------------------------
   // Disjoint Array Copy
   // -------------------------------------------------------------
-  address generate_disjoint_copy(size_t elem_size, bool is_oop, address* entry, const char* name) {
+  address generate_disjoint_copy(size_t elem_size, bool is_oop, address* entry, const char* name,
+                                 bool dest_uninitialized = false) {
+    __ align(CodeEntryAlignment);
     StubCodeMark mark(this, "StubRoutines", name);
     address start = __ pc();
-    if (entry != NULL) *entry = start;
+    __ enter();
+    if (entry != NULL) *entry = __ pc();
 
     Label done;
     __ beqz(c_rarg2, done);
@@ -650,8 +665,8 @@ class StubGenerator: public StubCodeGenerator {
     Register tmp = t0;
 
     if (is_oop) {
-      gen_write_ref_array_pre_barrier(d, cnt, false, RegSet::of(s, d, cnt, ra));
-      __ push_reg(RegSet::of(d, cnt, ra), sp);
+      gen_write_ref_array_pre_barrier(d, cnt, dest_uninitialized, RegSet::of(s, d, cnt));
+      __ push_reg(RegSet::of(d, cnt), sp);
     }
 
     Label loop;
@@ -680,12 +695,13 @@ class StubGenerator: public StubCodeGenerator {
     __ bgtz(cnt, loop);
 
     if (is_oop) {
-      __ pop_reg(RegSet::of(d, cnt, ra), sp);
-      gen_write_ref_array_post_barrier(d, cnt, t0, RegSet::of(ra));
+      __ pop_reg(RegSet::of(d, cnt), sp);
+      gen_write_ref_array_post_barrier(d, cnt, t0, RegSet());
     }
 
     __ bind(done);
     __ mv(a0, zr);
+    __ leave();
     __ ret();
     return start;
   }
@@ -694,10 +710,13 @@ class StubGenerator: public StubCodeGenerator {
   // Conjoint Array Copy
   // -------------------------------------------------------------
   address generate_conjoint_copy(size_t elem_size, bool is_oop, address nooverlap_target,
-                                address* entry, const char* name) {
+                                 address* entry, const char* name,
+                                 bool dest_uninitialized = false) {
+    __ align(CodeEntryAlignment);
     StubCodeMark mark(this, "StubRoutines", name);
     address start = __ pc();
-    if (entry != NULL) *entry = start;
+    __ enter();
+    if (entry != NULL) *entry = __ pc();
 
     Label done, copy_done;
     __ beqz(c_rarg2, done);
@@ -708,8 +727,8 @@ class StubGenerator: public StubCodeGenerator {
     Register tmp = t0;
 
     if (is_oop) {
-      gen_write_ref_array_pre_barrier(d, cnt, false, RegSet::of(s, d, cnt, ra));
-      __ push_reg(RegSet::of(d, cnt, ra), sp);
+      gen_write_ref_array_pre_barrier(d, cnt, dest_uninitialized, RegSet::of(s, d, cnt));
+      __ push_reg(RegSet::of(d, cnt), sp);
     }
 
     Label copy_backwards;
@@ -782,12 +801,488 @@ class StubGenerator: public StubCodeGenerator {
 
     __ bind(copy_done);
     if (is_oop) {
-      __ pop_reg(RegSet::of(d, cnt, ra), sp);
-      gen_write_ref_array_post_barrier(d, cnt, t0, RegSet::of(ra));
+      __ pop_reg(RegSet::of(d, cnt), sp);
+      gen_write_ref_array_post_barrier(d, cnt, t0, RegSet());
     }
 
     __ bind(done);
     __ mv(a0, zr);
+    __ leave();
+    __ ret();
+    return start;
+  }
+
+  // Helper for generating a dynamic type check in arraycopy stubs.
+  // Smashes t0, t1.
+  void generate_type_check(Register sub_klass,
+                           Register super_check_offset,
+                           Register super_klass,
+                           Label& L_success) {
+    assert_different_registers(sub_klass, super_check_offset, super_klass);
+    BLOCK_COMMENT("type_check:");
+    Label L_miss;
+    __ check_klass_subtype_fast_path(sub_klass, super_klass, noreg, &L_success, &L_miss, NULL, super_check_offset);
+    __ check_klass_subtype_slow_path(sub_klass, super_klass, noreg, noreg, &L_success, NULL);
+    // Fall through on failure
+    __ bind(L_miss);
+  }
+
+  // Generate checkcasting array copy stub:
+  //   c_rarg0   - source array element address (from)
+  //   c_rarg1   - destination array element address (to)
+  //   c_rarg2   - element count (ssize_t, can be zero)
+  //   c_rarg3   - size_t ckoff (super_check_offset)
+  //   c_rarg4   - Klass* ckval (super_klass)
+  // Output:
+  //   x10 ==  0    - success
+  //   x10 == -1^K  - failure, where K is partial transfer count
+  address generate_checkcast_copy(const char* name, address* entry,
+                                  bool dest_uninitialized = false) {
+    Label L_load_element, L_store_element, L_do_card_marks, L_done, L_done_pop;
+
+    const Register from        = c_rarg0;
+    const Register to          = c_rarg1;
+    const Register count       = c_rarg2;
+    const Register ckoff       = c_rarg3;
+    const Register ckval       = c_rarg4;
+
+    const Register count_save  = x19;
+    const Register start_to    = x18;
+    const Register copied_oop  = x7;
+    const Register r9_klass    = x9;
+
+    assert_different_registers(from, to, count, ckoff, ckval, start_to,
+                               copied_oop, r9_klass, count_save);
+
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+
+    __ enter();
+
+    if (entry != NULL) {
+      *entry = __ pc();
+      BLOCK_COMMENT("Entry:");
+    }
+
+    __ beqz(count, L_done);
+
+    __ push_reg(RegSet::of(x7, x9, x18, x19), sp);
+
+#ifdef ASSERT
+    BLOCK_COMMENT("assert consistent ckoff/ckval");
+    { Label L;
+      int sco_offset = in_bytes(Klass::super_check_offset_offset());
+      __ lwu(start_to, Address(ckval, sco_offset));
+      __ beq(ckoff, start_to, L);
+      __ stop("super_check_offset inconsistent");
+      __ bind(L);
+    }
+#endif // ASSERT
+
+    gen_write_ref_array_pre_barrier(to, count, dest_uninitialized, RegSet::range(c_rarg0, c_rarg4));
+
+    __ mv(count_save, count);
+    __ mv(start_to, to);
+    __ j(L_load_element);
+
+    __ align(OptoLoopAlignment);
+
+    __ bind(L_store_element);
+    __ store_heap_oop(Address(to, 0), copied_oop);
+    __ addi(to, to, UseCompressedOops ? 4 : 8);
+    __ subi(count, count, 1);
+    __ beqz(count, L_do_card_marks);
+
+    __ bind(L_load_element);
+    __ load_heap_oop(copied_oop, Address(from, 0));
+    __ addi(from, from, UseCompressedOops ? 4 : 8);
+    __ beqz(copied_oop, L_store_element);
+
+    __ load_klass(r9_klass, copied_oop);
+    generate_type_check(r9_klass, ckoff, ckval, L_store_element);
+
+    // Type check failed after copying K = (count_save - count) elements.
+    __ sub(count_save, count_save, count);     // K = partially copied oop count
+    __ xori(count, count_save, -1);            // report (-1^K) to caller
+    __ beqz(count_save, L_done_pop);
+
+    __ bind(L_do_card_marks);
+    gen_write_ref_array_post_barrier(start_to, count_save, t0, RegSet::of(count));
+
+    __ bind(L_done_pop);
+    __ pop_reg(RegSet::of(x7, x9, x18, x19), sp);
+
+    __ bind(L_done);
+    __ mv(x10, count);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  void arraycopy_range_checks(Register src,
+                              Register src_pos,
+                              Register dst,
+                              Register dst_pos,
+                              Register length,
+                              Register temp,
+                              Label& L_failed) {
+    BLOCK_COMMENT("arraycopy_range_checks:");
+    assert_different_registers(t0, temp);
+
+    // if [src_pos + length > arrayOop(src)->length()] then FAIL
+    __ lwu(t0, Address(src, arrayOopDesc::length_offset_in_bytes()));
+    __ addw(temp, length, src_pos);
+    __ bgtu(temp, t0, L_failed);
+
+    // if [dst_pos + length > arrayOop(dst)->length()] then FAIL
+    __ lwu(t0, Address(dst, arrayOopDesc::length_offset_in_bytes()));
+    __ addw(temp, length, dst_pos);
+    __ bgtu(temp, t0, L_failed);
+
+    // Clean up high 32 bits of 'src_pos', 'dst_pos', and 'length'.
+    __ zext_w(src_pos, src_pos);
+    __ zext_w(dst_pos, dst_pos);
+    __ zext_w(length, length);
+
+    BLOCK_COMMENT("arraycopy_range_checks done");
+  }
+
+  address generate_unsafe_copy(const char* name,
+                               address byte_copy_entry,
+                               address short_copy_entry,
+                               address int_copy_entry,
+                               address long_copy_entry) {
+    assert(byte_copy_entry != NULL && short_copy_entry != NULL &&
+           int_copy_entry != NULL && long_copy_entry != NULL, "must be generated");
+    Label L_long_aligned, L_int_aligned, L_short_aligned;
+    const Register s = c_rarg0, d = c_rarg1, count = c_rarg2;
+
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+    __ enter();
+
+    __ orr(t0, s, d);
+    __ orr(t0, t0, count);
+
+    __ andi(t0, t0, BytesPerLong - 1);
+    __ beqz(t0, L_long_aligned);
+    __ andi(t0, t0, BytesPerInt - 1);
+    __ beqz(t0, L_int_aligned);
+    __ andi(t0, t0, 1);
+    __ beqz(t0, L_short_aligned);
+    __ j(RuntimeAddress(byte_copy_entry));
+
+    __ bind(L_short_aligned);
+    __ srli(count, count, LogBytesPerShort);
+    __ j(RuntimeAddress(short_copy_entry));
+    __ bind(L_int_aligned);
+    __ srli(count, count, LogBytesPerInt);
+    __ j(RuntimeAddress(int_copy_entry));
+    __ bind(L_long_aligned);
+    __ srli(count, count, LogBytesPerLong);
+    __ j(RuntimeAddress(long_copy_entry));
+
+    return start;
+  }
+
+  address generate_generic_copy(const char* name,
+                                address byte_copy_entry, address short_copy_entry,
+                                address int_copy_entry, address oop_copy_entry,
+                                address long_copy_entry, address checkcast_copy_entry) {
+    assert(byte_copy_entry != NULL && short_copy_entry != NULL &&
+           int_copy_entry != NULL && oop_copy_entry != NULL &&
+           long_copy_entry != NULL && checkcast_copy_entry != NULL, "must be generated");
+    Label L_failed, L_objArray;
+    Label L_copy_bytes, L_copy_shorts, L_copy_ints, L_copy_longs;
+
+    const Register src        = c_rarg0;
+    const Register src_pos    = c_rarg1;
+    const Register dst        = c_rarg2;
+    const Register dst_pos    = c_rarg3;
+    const Register length     = c_rarg4;
+    const Register dst_klass  = c_rarg5;
+
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+    __ enter();
+
+    // (1) src and dst must not be null.
+    __ beqz(src, L_failed);
+    // (2) src_pos must not be negative.
+    __ sext_w(t0, src_pos);
+    __ bltz(t0, L_failed);
+    // (3) dst must not be null.
+    __ beqz(dst, L_failed);
+    // (4) dst_pos must not be negative.
+    __ sext_w(t0, dst_pos);
+    __ bltz(t0, L_failed);
+
+    const Register scratch_length    = x28;
+    const Register scratch_src_klass = x29;
+    const Register lh                = x30;
+
+    // (5) length must not be negative.
+    __ sext_w(scratch_length, length);
+    __ bltz(scratch_length, L_failed);
+
+    __ load_klass(scratch_src_klass, src);
+
+    const int lh_offset = in_bytes(Klass::layout_helper_offset());
+    const jint objArray_lh = Klass::array_layout_helper(T_OBJECT);
+    __ lw(lh, Address(scratch_src_klass, lh_offset));
+    __ mv(t0, objArray_lh);
+    __ beq(lh, t0, L_objArray);
+
+    // if [src->klass() != dst->klass()] then return -1
+    __ load_klass(t1, dst);
+    __ bne(t1, scratch_src_klass, L_failed);
+
+    // if [!src->is_Array()] (i.e. lh >= 0) then return -1
+    __ bgez(lh, L_failed);
+
+    arraycopy_range_checks(src, src_pos, dst, dst_pos, scratch_length,
+                           t1, L_failed);
+
+    // TypeArrayKlass
+    const Register t0_offset = t0;
+    const Register x30_elsize = lh;
+
+    int lh_header_size_width = exact_log2(Klass::_lh_header_size_mask + 1);
+    int lh_header_size_msb = Klass::_lh_header_size_shift + lh_header_size_width;
+    __ slli(t0_offset, lh, 64 - lh_header_size_msb);
+    __ srli(t0_offset, t0_offset, 64 - lh_header_size_width);
+
+    __ add(src, src, t0_offset);
+    __ add(dst, dst, t0_offset);
+
+    const Register from  = c_rarg0;
+    const Register to    = c_rarg1;
+    const Register count = c_rarg2;
+
+    __ bind(L_copy_bytes);
+    __ andi(t0, x30_elsize, 2);
+    __ bnez(t0, L_copy_ints);
+    __ andi(t0, x30_elsize, 1);
+    __ bnez(t0, L_copy_shorts);
+    __ add(from, src, src_pos);
+    __ add(to, dst, dst_pos);
+    __ zext_w(count, scratch_length);
+    __ j(RuntimeAddress(byte_copy_entry));
+
+    __ bind(L_copy_shorts);
+    __ shadd(from, src_pos, src, t0, 1);
+    __ shadd(to, dst_pos, dst, t0, 1);
+    __ zext_w(count, scratch_length);
+    __ j(RuntimeAddress(short_copy_entry));
+
+    __ bind(L_copy_ints);
+    __ andi(t0, x30_elsize, 1);
+    __ bnez(t0, L_copy_longs);
+    __ shadd(from, src_pos, src, t0, 2);
+    __ shadd(to, dst_pos, dst, t0, 2);
+    __ zext_w(count, scratch_length);
+    __ j(RuntimeAddress(int_copy_entry));
+
+    __ bind(L_copy_longs);
+    __ shadd(from, src_pos, src, t0, 3);
+    __ shadd(to, dst_pos, dst, t0, 3);
+    __ zext_w(count, scratch_length);
+    __ j(RuntimeAddress(long_copy_entry));
+
+    // ObjArrayKlass
+    __ bind(L_objArray);
+    Label L_plain_copy, L_checkcast_copy;
+    __ load_klass(t2, dst);
+    __ bne(scratch_src_klass, t2, L_checkcast_copy);
+
+    arraycopy_range_checks(src, src_pos, dst, dst_pos, scratch_length,
+                           t1, L_failed);
+
+    __ shadd(from, src_pos, src, t0, LogBytesPerHeapOop);
+    __ addi(from, from, arrayOopDesc::base_offset_in_bytes(T_OBJECT));
+    __ shadd(to, dst_pos, dst, t0, LogBytesPerHeapOop);
+    __ addi(to, to, arrayOopDesc::base_offset_in_bytes(T_OBJECT));
+    __ zext_w(count, scratch_length);
+    __ bind(L_plain_copy);
+    __ j(RuntimeAddress(oop_copy_entry));
+
+    __ bind(L_checkcast_copy);
+    {
+      __ lw(t0, Address(t2, lh_offset));
+      __ mv(t1, objArray_lh);
+      __ bne(t0, t1, L_failed);
+
+      arraycopy_range_checks(src, src_pos, dst, dst_pos, scratch_length,
+                             t2, L_failed);
+
+      __ load_klass(dst_klass, dst);
+
+      __ shadd(from, src_pos, src, t0, LogBytesPerHeapOop);
+      __ addi(from, from, arrayOopDesc::base_offset_in_bytes(T_OBJECT));
+      __ shadd(to, dst_pos, dst, t0, LogBytesPerHeapOop);
+      __ addi(to, to, arrayOopDesc::base_offset_in_bytes(T_OBJECT));
+      __ zext_w(count, length);
+      const Register sco_temp = c_rarg3;
+
+      const int sco_offset = in_bytes(Klass::super_check_offset_offset());
+      __ lwu(sco_temp, Address(dst_klass, sco_offset));
+
+      generate_type_check(scratch_src_klass, sco_temp, dst_klass, L_plain_copy);
+
+      int ek_offset = in_bytes(ObjArrayKlass::element_klass_offset());
+      __ ld(dst_klass, Address(dst_klass, ek_offset));
+      __ lwu(sco_temp, Address(dst_klass, sco_offset));
+
+      __ mv(c_rarg4, dst_klass);
+      __ j(RuntimeAddress(checkcast_copy_entry));
+    }
+
+    __ bind(L_failed);
+    __ li(x10, -1);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  address generate_fill(BasicType t, bool aligned, const char* name) {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+
+    const Register to        = c_rarg0;
+    const Register value     = c_rarg1;
+    const Register count     = c_rarg2;
+    const Register cnt_words = x29;
+    const Register tmp_reg   = t1;
+
+    __ enter();
+
+    Label L_fill_elements, L_exit1, L_exit2;
+
+    __ sext_w(count, count);
+    __ blez(count, L_exit2);
+
+    int shift = -1;
+    switch (t) {
+      case T_BYTE:
+        shift = 0;
+        __ andi(value, value, 0xff);
+        __ slli(tmp_reg, value, 8);
+        __ orr(value, value, tmp_reg);
+        __ slli(tmp_reg, value, 16);
+        __ orr(value, value, tmp_reg);
+        __ mv(tmp_reg, 8 >> shift);
+        __ bltu(count, tmp_reg, L_fill_elements);
+        break;
+      case T_SHORT:
+        shift = 1;
+        __ zext(value, value, 16);
+        __ slli(tmp_reg, value, 16);
+        __ orr(value, value, tmp_reg);
+        __ mv(tmp_reg, 8 >> shift);
+        __ bltu(count, tmp_reg, L_fill_elements);
+        break;
+      case T_INT:
+        shift = 2;
+        __ mv(tmp_reg, 8 >> shift);
+        __ bltu(count, tmp_reg, L_fill_elements);
+        break;
+      default:
+        ShouldNotReachHere();
+    }
+
+    Label L_skip_align1, L_skip_align2, L_skip_align4;
+    if (!aligned) {
+      switch (t) {
+        case T_BYTE:
+          __ andi(t0, to, 1);
+          __ beqz(t0, L_skip_align1);
+          __ sb(value, Address(to, 0));
+          __ addi(to, to, 1);
+          __ addiw(count, count, -1);
+          __ bind(L_skip_align1);
+          // Fallthrough
+        case T_SHORT:
+          __ andi(t0, to, 2);
+          __ beqz(t0, L_skip_align2);
+          __ sh(value, Address(to, 0));
+          __ addi(to, to, 2);
+          __ addiw(count, count, -(2 >> shift));
+          __ bind(L_skip_align2);
+          // Fallthrough
+        case T_INT:
+          __ andi(t0, to, 4);
+          __ beqz(t0, L_skip_align4);
+          __ sw(value, Address(to, 0));
+          __ addi(to, to, 4);
+          __ addiw(count, count, -(4 >> shift));
+          __ bind(L_skip_align4);
+          break;
+        default:
+          ShouldNotReachHere();
+      }
+    }
+
+    __ srliw(cnt_words, count, 3 - shift);
+    __ zext_w(value, value);
+    __ slli(tmp_reg, value, 32);
+    __ orr(value, value, tmp_reg);
+
+    __ slli(tmp_reg, cnt_words, 3 - shift);
+    __ subw(count, count, tmp_reg);
+    __ fill_words(to, cnt_words, value);
+
+    if (t == T_BYTE || t == T_SHORT) {
+      __ beqz(count, L_exit1);
+      __ shadd(to, count, to, tmp_reg, shift);
+      __ sd(value, Address(to, -8));
+      __ bind(L_exit1);
+      __ leave();
+      __ ret();
+    }
+
+    Label L_fill_2, L_fill_4;
+    __ bind(L_fill_elements);
+    switch (t) {
+      case T_BYTE:
+        __ andi(t0, count, 1);
+        __ beqz(t0, L_fill_2);
+        __ sb(value, Address(to, 0));
+        __ addi(to, to, 1);
+        __ bind(L_fill_2);
+        __ andi(t0, count, 2);
+        __ beqz(t0, L_fill_4);
+        __ sh(value, Address(to, 0));
+        __ addi(to, to, 2);
+        __ bind(L_fill_4);
+        __ andi(t0, count, 4);
+        __ beqz(t0, L_exit2);
+        __ sw(value, Address(to, 0));
+        break;
+      case T_SHORT:
+        __ andi(t0, count, 1);
+        __ beqz(t0, L_fill_4);
+        __ sh(value, Address(to, 0));
+        __ addi(to, to, 2);
+        __ bind(L_fill_4);
+        __ andi(t0, count, 2);
+        __ beqz(t0, L_exit2);
+        __ sw(value, Address(to, 0));
+        break;
+      case T_INT:
+        __ beqz(count, L_exit2);
+        __ sw(value, Address(to, 0));
+        break;
+      default:
+        ShouldNotReachHere();
+    }
+    __ bind(L_exit2);
+    __ leave();
     __ ret();
     return start;
   }
@@ -802,6 +1297,7 @@ class StubGenerator: public StubCodeGenerator {
     address entry_jint_arraycopy;
     address entry_oop_arraycopy;
     address entry_jlong_arraycopy;
+    address entry_checkcast_arraycopy;
 
     StubRoutines::riscv::_zero_longs = generate_zero_longs();
 
@@ -831,19 +1327,39 @@ class StubGenerator: public StubCodeGenerator {
 
     // oop
     size_t oop_size = UseCompressedOops ? sizeof(narrowOop) : sizeof(oop);
-    StubRoutines::_oop_disjoint_arraycopy         = generate_disjoint_copy(oop_size, true, &entry, "oop_disjoint_arraycopy");
-    StubRoutines::_oop_arraycopy                  = generate_conjoint_copy(oop_size, true, entry, &entry_oop_arraycopy, "oop_arraycopy");
-    StubRoutines::_arrayof_oop_disjoint_arraycopy = generate_disjoint_copy(oop_size, true, &entry, "arrayof_oop_disjoint_arraycopy");
-    StubRoutines::_arrayof_oop_arraycopy          = generate_conjoint_copy(oop_size, true, entry, NULL, "arrayof_oop_arraycopy");
+    StubRoutines::_oop_disjoint_arraycopy         = generate_disjoint_copy(oop_size, true, &entry, "oop_disjoint_arraycopy", /*dest_uninitialized*/false);
+    StubRoutines::_oop_arraycopy                  = generate_conjoint_copy(oop_size, true, entry, &entry_oop_arraycopy, "oop_arraycopy", /*dest_uninitialized*/false);
+    StubRoutines::_arrayof_oop_disjoint_arraycopy = StubRoutines::_oop_disjoint_arraycopy;
+    StubRoutines::_arrayof_oop_arraycopy          = StubRoutines::_oop_arraycopy;
 
-    StubRoutines::_oop_disjoint_arraycopy_uninit         = StubRoutines::_oop_disjoint_arraycopy;
-    StubRoutines::_oop_arraycopy_uninit                  = StubRoutines::_oop_arraycopy;
-    StubRoutines::_arrayof_oop_disjoint_arraycopy_uninit = StubRoutines::_arrayof_oop_disjoint_arraycopy;
-    StubRoutines::_arrayof_oop_arraycopy_uninit          = StubRoutines::_arrayof_oop_arraycopy;
+    StubRoutines::_oop_disjoint_arraycopy_uninit         = generate_disjoint_copy(oop_size, true, &entry, "oop_disjoint_arraycopy_uninit", /*dest_uninitialized*/true);
+    StubRoutines::_oop_arraycopy_uninit                  = generate_conjoint_copy(oop_size, true, entry, NULL, "oop_arraycopy_uninit", /*dest_uninitialized*/true);
+    StubRoutines::_arrayof_oop_disjoint_arraycopy_uninit = StubRoutines::_oop_disjoint_arraycopy_uninit;
+    StubRoutines::_arrayof_oop_arraycopy_uninit          = StubRoutines::_oop_arraycopy_uninit;
 
-    StubRoutines::_checkcast_arraycopy = NULL;
-    StubRoutines::_unsafe_arraycopy    = NULL;
-    StubRoutines::_generic_arraycopy   = NULL;
+    StubRoutines::_checkcast_arraycopy        = generate_checkcast_copy("checkcast_arraycopy", &entry_checkcast_arraycopy, /*dest_uninitialized*/false);
+    StubRoutines::_checkcast_arraycopy_uninit = generate_checkcast_copy("checkcast_arraycopy_uninit", NULL, /*dest_uninitialized*/true);
+
+    StubRoutines::_unsafe_arraycopy    = generate_unsafe_copy("unsafe_arraycopy",
+                                                              entry_jbyte_arraycopy,
+                                                              entry_jshort_arraycopy,
+                                                              entry_jint_arraycopy,
+                                                              entry_jlong_arraycopy);
+
+    StubRoutines::_generic_arraycopy   = generate_generic_copy("generic_arraycopy",
+                                                               entry_jbyte_arraycopy,
+                                                               entry_jshort_arraycopy,
+                                                               entry_jint_arraycopy,
+                                                               entry_oop_arraycopy,
+                                                               entry_jlong_arraycopy,
+                                                               entry_checkcast_arraycopy);
+
+    StubRoutines::_jbyte_fill          = generate_fill(T_BYTE,  false, "jbyte_fill");
+    StubRoutines::_jshort_fill         = generate_fill(T_SHORT, false, "jshort_fill");
+    StubRoutines::_jint_fill           = generate_fill(T_INT,   false, "jint_fill");
+    StubRoutines::_arrayof_jbyte_fill  = generate_fill(T_BYTE,  true,  "arrayof_jbyte_fill");
+    StubRoutines::_arrayof_jshort_fill = generate_fill(T_SHORT, true,  "arrayof_jshort_fill");
+    StubRoutines::_arrayof_jint_fill   = generate_fill(T_INT,   true,  "arrayof_jint_fill");
   }
 
   // -------------------------------------------------------------
