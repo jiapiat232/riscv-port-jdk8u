@@ -1165,11 +1165,12 @@ int MacroAssembler::patch_oop(address insn_addr, address o) {
 }
 
 void MacroAssembler::reinit_heapbase() {
-  if (UseCompressedOops || UseCompressedClassPointers) {
+  if (UseCompressedOops) {
     if (Universe::is_fully_initialized()) {
-      movptr(xheapbase, (intptr_t)Universe::narrow_oop_base());
+      li(xheapbase, (intptr_t)Universe::narrow_ptrs_base());
     } else {
-      movptr(xheapbase, 0);
+      li(xheapbase, (intptr_t)Universe::narrow_ptrs_base_addr());
+      ld(xheapbase, Address(xheapbase, 0));
     }
   }
 }

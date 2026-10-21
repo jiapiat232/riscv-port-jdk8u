@@ -126,6 +126,10 @@ public class Platform {
         return isArch("aarch64");
     }
 
+    public static boolean isRISCV64() {
+        return isArch("riscv64");
+    }
+
     private static boolean isArch(String archnameRE) {
         return Pattern.compile(archnameRE, Pattern.CASE_INSENSITIVE)
             .matcher(osArch)
@@ -142,7 +146,7 @@ public class Platform {
      */
     public static boolean shouldSAAttach() throws Exception {
 
-        if (isAix()) {
+        if (isAix() || isRISCV64()) {
             return false;   // SA not implemented.
         } else if (isLinux()) {
             return canPtraceAttachLinux();

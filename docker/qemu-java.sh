@@ -23,7 +23,9 @@ if [ -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/hotspot/linux_
   fi
 fi
 
-if [ -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/bin/java" ]; then
+if [ -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/bin/java.bin" ]; then
+  JAVA_PATH_IN_CONTAINER="/workspace/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/bin/java.bin"
+elif [ -f "${REPO_ROOT}/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/bin/java" ]; then
   JAVA_PATH_IN_CONTAINER="/workspace/build/linux-riscv64-normal-server-slowdebug/images/j2sdk-image/bin/java"
 else
   JAVA_PATH_IN_CONTAINER="/workspace/build/linux-riscv64-normal-server-slowdebug/jdk/bin/java"
