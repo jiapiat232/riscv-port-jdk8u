@@ -344,14 +344,18 @@ void Parse::do_put_xxx(Node* obj, ciField* field, bool is_field) {
   // can insert a memory barrier later on to keep the writes from floating
   // out of the constructor.
   // Any method can write a @Stable field; insert memory barriers after those also.
-  if (is_field && (field->is_final() || field->is_stable())) {
-    set_wrote_final(true);
-    // Preserve allocation ptr to create precedent edge to it in membar
-    // generated on exit from constructor.
-    if (C->eliminate_boxing() &&
-        adr_type->isa_oopptr() && adr_type->is_oopptr()->is_ptr_to_boxed_value() &&
-        AllocateNode::Ideal_allocation(obj, &_gvn) != NULL) {
-      set_alloc_with_final(obj);
+  if (is_field) {
+    if (field->is_final()) {
+      set_wrote_final(true);
+      if (AllocateNode::Ideal_allocation(obj, &_gvn) != NULL) {
+        // Preserve allocation ptr to create precedent edge to it in membar
+        // generated on exit from constructor.
+        // Can't bind stable with its allocation, only record allocation for final field.
+        set_alloc_with_final(obj);
+      }
+    }
+    if (field->is_stable()) {
+      set_wrote_stable(true);
     }
   }
 }

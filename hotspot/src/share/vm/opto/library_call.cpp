@@ -224,6 +224,7 @@ class LibraryCallKit : public GraphKit {
   Node* finish_pow_exp(Node* result, Node* x, Node* y, const TypeFunc* call_type, address funcAddr, const char* funcName);
   bool inline_min_max(vmIntrinsics::ID id);
   Node* generate_min_max(vmIntrinsics::ID id, Node* x, Node* y);
+  bool inline_divmod_methods(vmIntrinsics::ID id);
   // This returns Type::AnyPtr, RawPtr, or OopPtr.
   int classify_unsafe_addr(Node* &base, Node* &offset);
   Node* make_unsafe_address(Node* base, Node* offset);
@@ -479,6 +480,48 @@ CallGenerator* Compile::make_vm_intrinsic(ciMethod* m, bool is_virtual) {
     break;
   case vmIntrinsics::_reverseBytes_l:
     if (!Matcher::match_rule_supported(Op_ReverseBytesL))  return NULL;
+    break;
+
+  case vmIntrinsics::_divideUnsigned_i:
+    if (!Matcher::match_rule_supported(Op_UDivI)) return NULL;
+    break;
+  case vmIntrinsics::_remainderUnsigned_i:
+    if (!Matcher::match_rule_supported(Op_UModI)) return NULL;
+    break;
+  case vmIntrinsics::_divideUnsigned_l:
+    if (!Matcher::match_rule_supported(Op_UDivL)) return NULL;
+    break;
+  case vmIntrinsics::_remainderUnsigned_l:
+    if (!Matcher::match_rule_supported(Op_UModL)) return NULL;
+    break;
+
+  case vmIntrinsics::_maxL:
+    if (!Matcher::match_rule_supported(Op_MaxL)) return NULL;
+    break;
+  case vmIntrinsics::_minL:
+    if (!Matcher::match_rule_supported(Op_MinL)) return NULL;
+    break;
+  case vmIntrinsics::_maxF:
+  case vmIntrinsics::_maxF_strict:
+    if (!Matcher::match_rule_supported(Op_MaxF)) return NULL;
+    break;
+  case vmIntrinsics::_minF:
+  case vmIntrinsics::_minF_strict:
+    if (!Matcher::match_rule_supported(Op_MinF)) return NULL;
+    break;
+  case vmIntrinsics::_maxD:
+  case vmIntrinsics::_maxD_strict:
+    if (!Matcher::match_rule_supported(Op_MaxD)) return NULL;
+    break;
+  case vmIntrinsics::_minD:
+  case vmIntrinsics::_minD_strict:
+    if (!Matcher::match_rule_supported(Op_MinD)) return NULL;
+    break;
+  case vmIntrinsics::_dcopySign:
+    if (!Matcher::match_rule_supported(Op_CopySignD)) return NULL;
+    break;
+  case vmIntrinsics::_fcopySign:
+    if (!Matcher::match_rule_supported(Op_CopySignF)) return NULL;
     break;
 
   case vmIntrinsics::_Reference_get:
@@ -777,10 +820,29 @@ bool LibraryCallKit::try_to_inline(int predicate) {
   case vmIntrinsics::_dexp:
   case vmIntrinsics::_dlog:
   case vmIntrinsics::_dlog10:
-  case vmIntrinsics::_dpow:                     return inline_math_native(intrinsic_id());
+  case vmIntrinsics::_dpow:
+  case vmIntrinsics::_dcopySign:
+  case vmIntrinsics::_fcopySign:                return inline_math_native(intrinsic_id());
 
   case vmIntrinsics::_min:
-  case vmIntrinsics::_max:                      return inline_min_max(intrinsic_id());
+  case vmIntrinsics::_max:
+  case vmIntrinsics::_min_strict:
+  case vmIntrinsics::_max_strict:
+  case vmIntrinsics::_maxL:
+  case vmIntrinsics::_minL:
+  case vmIntrinsics::_maxF:
+  case vmIntrinsics::_minF:
+  case vmIntrinsics::_maxD:
+  case vmIntrinsics::_minD:
+  case vmIntrinsics::_maxF_strict:
+  case vmIntrinsics::_minF_strict:
+  case vmIntrinsics::_maxD_strict:
+  case vmIntrinsics::_minD_strict:              return inline_min_max(intrinsic_id());
+
+  case vmIntrinsics::_divideUnsigned_i:
+  case vmIntrinsics::_remainderUnsigned_i:
+  case vmIntrinsics::_divideUnsigned_l:
+  case vmIntrinsics::_remainderUnsigned_l:      return inline_divmod_methods(intrinsic_id());
 
   case vmIntrinsics::_addExactI:                return inline_math_addExactI(false /* add */);
   case vmIntrinsics::_addExactL:                return inline_math_addExactL(false /* add */);
@@ -1657,13 +1719,14 @@ Node* LibraryCallKit::round_double_node(Node* n) {
 // public static double Math.log(double)
 // public static double Math.log10(double)
 bool LibraryCallKit::inline_math(vmIntrinsics::ID id) {
-  Node* arg = round_double_node(argument(0));
   Node* n = NULL;
   switch (id) {
-  case vmIntrinsics::_dabs:   n = new (C) AbsDNode(                arg);  break;
-  case vmIntrinsics::_dsqrt:  n = new (C) SqrtDNode(C, control(),  arg);  break;
-  case vmIntrinsics::_dlog:   n = new (C) LogDNode(C, control(),   arg);  break;
-  case vmIntrinsics::_dlog10: n = new (C) Log10DNode(C, control(), arg);  break;
+  case vmIntrinsics::_dabs:      n = new (C) AbsDNode(                round_double_node(argument(0)));  break;
+  case vmIntrinsics::_dsqrt:     n = new (C) SqrtDNode(C, control(),  round_double_node(argument(0)));  break;
+  case vmIntrinsics::_dlog:      n = new (C) LogDNode(C, control(),   round_double_node(argument(0)));  break;
+  case vmIntrinsics::_dlog10:    n = new (C) Log10DNode(C, control(), round_double_node(argument(0)));  break;
+  case vmIntrinsics::_dcopySign: n = CopySignDNode::make(C, _gvn, round_double_node(argument(0)), round_double_node(argument(2))); break;
+  case vmIntrinsics::_fcopySign: n = new (C) CopySignFNode(argument(0), argument(1)); break;
   default:  fatal_unexpected_iid(id);  break;
   }
   set_result(_gvn.transform(n));
@@ -2068,6 +2131,8 @@ bool LibraryCallKit::inline_math_native(vmIntrinsics::ID id) {
     // These intrinsics are supported on all hardware
   case vmIntrinsics::_dsqrt:  return Matcher::match_rule_supported(Op_SqrtD) ? inline_math(id) : false;
   case vmIntrinsics::_dabs:   return Matcher::has_match_rule(Op_AbsD)   ? inline_math(id) : false;
+  case vmIntrinsics::_dcopySign: return Matcher::match_rule_supported(Op_CopySignD) ? inline_math(id) : false;
+  case vmIntrinsics::_fcopySign: return Matcher::match_rule_supported(Op_CopySignF) ? inline_math(id) : false;
 
   case vmIntrinsics::_dexp:   return Matcher::has_match_rule(Op_ExpD)   ? inline_exp()    :
     runtime_math(OptoRuntime::Math_D_D_Type(),  FN_PTR(SharedRuntime::dexp),  "EXP");
@@ -2095,8 +2160,74 @@ static bool is_simple_name(Node* n) {
 
 //----------------------------inline_min_max-----------------------------------
 bool LibraryCallKit::inline_min_max(vmIntrinsics::ID id) {
-  set_result(generate_min_max(id, argument(0), argument(1)));
+  Node* n = NULL;
+  switch (id) {
+  case vmIntrinsics::_min:
+  case vmIntrinsics::_max:
+  case vmIntrinsics::_min_strict:
+  case vmIntrinsics::_max_strict:
+    set_result(generate_min_max(id, argument(0), argument(1)));
+    return true;
+  case vmIntrinsics::_maxL:
+    n = new (C) MaxLNode(C, argument(0), argument(2));
+    break;
+  case vmIntrinsics::_minL:
+    n = new (C) MinLNode(C, argument(0), argument(2));
+    break;
+  case vmIntrinsics::_maxF:
+  case vmIntrinsics::_maxF_strict:
+    n = new (C) MaxFNode(argument(0), argument(1));
+    break;
+  case vmIntrinsics::_minF:
+  case vmIntrinsics::_minF_strict:
+    n = new (C) MinFNode(argument(0), argument(1));
+    break;
+  case vmIntrinsics::_maxD:
+  case vmIntrinsics::_maxD_strict:
+    n = new (C) MaxDNode(round_double_node(argument(0)), round_double_node(argument(2)));
+    break;
+  case vmIntrinsics::_minD:
+  case vmIntrinsics::_minD_strict:
+    n = new (C) MinDNode(round_double_node(argument(0)), round_double_node(argument(2)));
+    break;
+  default:
+    fatal_unexpected_iid(id);
+    return false;
+  }
+  set_result(_gvn.transform(n));
   return true;
+}
+
+bool LibraryCallKit::inline_divmod_methods(vmIntrinsics::ID id) {
+  switch (id) {
+  case vmIntrinsics::_divideUnsigned_i: {
+    Node* d = zero_check_int(argument(1));
+    if (stopped()) return true;
+    set_result(_gvn.transform(new (C) UDivINode(control(), argument(0), d)));
+    return true;
+  }
+  case vmIntrinsics::_remainderUnsigned_i: {
+    Node* d = zero_check_int(argument(1));
+    if (stopped()) return true;
+    set_result(_gvn.transform(new (C) UModINode(control(), argument(0), d)));
+    return true;
+  }
+  case vmIntrinsics::_divideUnsigned_l: {
+    Node* d = zero_check_long(argument(2));
+    if (stopped()) return true;
+    set_result(_gvn.transform(new (C) UDivLNode(control(), argument(0), d)));
+    return true;
+  }
+  case vmIntrinsics::_remainderUnsigned_l: {
+    Node* d = zero_check_long(argument(2));
+    if (stopped()) return true;
+    set_result(_gvn.transform(new (C) UModLNode(control(), argument(0), d)));
+    return true;
+  }
+  default:
+    fatal_unexpected_iid(id);
+    return false;
+  }
 }
 
 void LibraryCallKit::inline_math_mathExact(Node* math, Node *test) {
@@ -2174,7 +2305,7 @@ LibraryCallKit::generate_min_max(vmIntrinsics::ID id, Node* x0, Node* y0) {
     return xvalue;
   }
 
-  bool want_max = (id == vmIntrinsics::_max);
+  bool want_max = (id == vmIntrinsics::_max || id == vmIntrinsics::_max_strict);
 
   const TypeInt* txvalue = _gvn.type(xvalue)->isa_int();
   const TypeInt* tyvalue = _gvn.type(yvalue)->isa_int();
@@ -2260,6 +2391,12 @@ LibraryCallKit::generate_min_max(vmIntrinsics::ID id, Node* x0, Node* y0) {
         return (want_max ? xvalue : yvalue);
       }
     }
+  }
+
+  if (want_max && Matcher::match_rule_supported(Op_MaxI)) {
+    return _gvn.transform(new (C) MaxINode(xvalue, yvalue));
+  } else if (!want_max && Matcher::match_rule_supported(Op_MinI)) {
+    return _gvn.transform(new (C) MinINode(xvalue, yvalue));
   }
 
   // We failed to find a dominating test.

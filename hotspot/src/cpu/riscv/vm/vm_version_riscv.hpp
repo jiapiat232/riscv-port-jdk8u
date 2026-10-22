@@ -32,28 +32,39 @@
 class VM_Version : public Abstract_VM_Version {
  public:
   enum Feature_Flag {
-    CPU_RV64I = 1 << 0,
-    CPU_RV64M = 1 << 1,
-    CPU_RV64A = 1 << 2,
-    CPU_RV64F = 1 << 3,
-    CPU_RV64D = 1 << 4,
-    CPU_RV64C = 1 << 5
+    CPU_RV64I  = (1 << 0),
+    CPU_RV64M  = (1 << 1),
+    CPU_RV64A  = (1 << 2),
+    CPU_RV64F  = (1 << 3),
+    CPU_RV64D  = (1 << 4),
+    CPU_RV64C  = (1 << 5),
+    CPU_ZBA    = (1 << 6),
+    CPU_ZBB    = (1 << 7),
+    CPU_ZBS    = (1 << 8),
+    CPU_ZICOND = (1 << 9)
   };
 
  protected:
   static int _cpuFeatures;
   static const char* _features_str;
 
+  static void determine_features();
+  static void os_aux_features();
+  static bool riscv_hwprobe();
+
  public:
   static void initialize();
-  static void determine_features();
   static const char* cpu_features() { return _features_str; }
-  static bool supports_rv64m() { return (_cpuFeatures & CPU_RV64M) != 0; }
-  static bool supports_rv64a() { return (_cpuFeatures & CPU_RV64A) != 0; }
-  static bool supports_rv64f() { return (_cpuFeatures & CPU_RV64F) != 0; }
-  static bool supports_rv64d() { return (_cpuFeatures & CPU_RV64D) != 0; }
-  static bool supports_rv64c() { return (_cpuFeatures & CPU_RV64C) != 0; }
-  static bool supports_cx8()   { return true; }
+  static bool supports_rv64m()  { return (_cpuFeatures & CPU_RV64M) != 0; }
+  static bool supports_rv64a()  { return (_cpuFeatures & CPU_RV64A) != 0; }
+  static bool supports_rv64f()  { return (_cpuFeatures & CPU_RV64F) != 0; }
+  static bool supports_rv64d()  { return (_cpuFeatures & CPU_RV64D) != 0; }
+  static bool supports_rv64c()  { return (_cpuFeatures & CPU_RV64C) != 0; }
+  static bool supports_zba()    { return (_cpuFeatures & CPU_ZBA) != 0; }
+  static bool supports_zbb()    { return (_cpuFeatures & CPU_ZBB) != 0; }
+  static bool supports_zbs()    { return (_cpuFeatures & CPU_ZBS) != 0; }
+  static bool supports_zicond() { return (_cpuFeatures & CPU_ZICOND) != 0; }
+  static bool supports_cx8()    { return true; }
 };
 
 #endif // CPU_RISCV_VM_VM_VERSION_RISCV_HPP

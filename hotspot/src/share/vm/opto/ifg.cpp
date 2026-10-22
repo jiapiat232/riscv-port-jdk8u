@@ -95,10 +95,12 @@ void PhaseIFG::SquareUp() {
 
   // Simple transpose
   for( uint i = 0; i < _maxlrg; i++ ) {
-    IndexSetIterator elements(&_adjs[i]);
-    uint datum;
-    while ((datum = elements.next()) != 0) {
-      _adjs[datum].insert( i );
+    if (!_adjs[i].is_empty()) {
+      IndexSetIterator elements(&_adjs[i]);
+      uint datum;
+      while ((datum = elements.next()) != 0) {
+        _adjs[datum].insert( i );
+      }
     }
   }
   _is_square = true;
@@ -124,14 +126,16 @@ int PhaseIFG::test_edge_sq( uint a, uint b ) const {
 // Union edges of B into A
 void PhaseIFG::Union( uint a, uint b ) {
   assert( _is_square, "only on square" );
-  IndexSet *A = &_adjs[a];
-  IndexSetIterator b_elements(&_adjs[b]);
-  uint datum;
-  while ((datum = b_elements.next()) != 0) {
-    if(A->insert(datum)) {
-      _adjs[datum].insert(a);
-      lrgs(a).invalid_degree();
-      lrgs(datum).invalid_degree();
+  if (!_adjs[b].is_empty()) {
+    IndexSet *A = &_adjs[a];
+    IndexSetIterator b_elements(&_adjs[b]);
+    uint datum;
+    while ((datum = b_elements.next()) != 0) {
+      if(A->insert(datum)) {
+        _adjs[datum].insert(a);
+        lrgs(a).invalid_degree();
+        lrgs(datum).invalid_degree();
+      }
     }
   }
 }
@@ -143,13 +147,15 @@ IndexSet *PhaseIFG::remove_node( uint a ) {
   assert( !_yanked->test(a), "" );
   _yanked->set(a);
 
-  // I remove the LRG from all neighbors.
-  IndexSetIterator elements(&_adjs[a]);
-  LRG &lrg_a = lrgs(a);
-  uint datum;
-  while ((datum = elements.next()) != 0) {
-    _adjs[datum].remove(a);
-    lrgs(datum).inc_degree( -lrg_a.compute_degree(lrgs(datum)) );
+  if (!_adjs[a].is_empty()) {
+    // I remove the LRG from all neighbors.
+    IndexSetIterator elements(&_adjs[a]);
+    LRG &lrg_a = lrgs(a);
+    uint datum;
+    while ((datum = elements.next()) != 0) {
+      _adjs[datum].remove(a);
+      lrgs(datum).inc_degree( -lrg_a.compute_degree(lrgs(datum)) );
+    }
   }
   return neighbors(a);
 }
@@ -160,11 +166,13 @@ void PhaseIFG::re_insert( uint a ) {
   assert( _yanked->test(a), "" );
   (*_yanked) >>= a;
 
-  IndexSetIterator elements(&_adjs[a]);
-  uint datum;
-  while ((datum = elements.next()) != 0) {
-    _adjs[datum].insert(a);
-    lrgs(datum).invalid_degree();
+  if (!_adjs[a].is_empty()) {
+    IndexSetIterator elements(&_adjs[a]);
+    uint datum;
+    while ((datum = elements.next()) != 0) {
+      _adjs[datum].insert(a);
+      lrgs(datum).invalid_degree();
+    }
   }
 }
 
@@ -189,10 +197,11 @@ int LRG::compute_degree( LRG &l ) const {
 // MULTIPLY the sizes.  Inspect Brigg's thesis on register pairs to see why
 // this is so.
 int PhaseIFG::effective_degree( uint lidx ) const {
+  IndexSet *s = neighbors(lidx);
+  if (s->is_empty()) return 0;
   int eff = 0;
   int num_regs = lrgs(lidx).num_regs();
   int fat_proj = lrgs(lidx)._fat_proj;
-  IndexSet *s = neighbors(lidx);
   IndexSetIterator elements(s);
   uint nidx;
   while((nidx = elements.next()) != 0) {

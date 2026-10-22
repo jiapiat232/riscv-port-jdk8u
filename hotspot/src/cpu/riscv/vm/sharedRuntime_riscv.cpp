@@ -122,7 +122,7 @@ OopMap* RegisterSaver::save_live_registers(MacroAssembler* masm, int additional_
     if (r != sp && r != fp && r != ra) {
       int sp_offset_in_slots = 2 * (i - 1);
       __ sd(r, Address(sp, (i - 1) * wordSize));
-      if (r != xthread && r != xheapbase && r != t0) {
+      if (r != xthread && r != t0) {
         map->set_callee_saved(VMRegImpl::stack2reg(sp_offset_in_slots + additional_frame_slots), r->as_VMReg());
       }
     }

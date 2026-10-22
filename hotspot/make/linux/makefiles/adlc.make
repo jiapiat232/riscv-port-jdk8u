@@ -48,6 +48,10 @@ else
   $(call altsrc-replace,$(HS_COMMON_SRC)/cpu/$(ARCH)/vm/$(Platform_arch).ad) 
 endif
 
+ifeq ($(ARCH), riscv)
+  SOURCES.AD += $(call altsrc-replace,$(HS_COMMON_SRC)/cpu/$(ARCH)/vm/riscv_b.ad)
+endif
+
 EXEC	= $(OUTDIR)/adlc
 
 # set VPATH so make knows where to look for source files

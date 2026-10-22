@@ -28,6 +28,7 @@
 #include "opto/cfgnode.hpp"
 #include "opto/connode.hpp"
 #include "opto/machnode.hpp"
+#include "opto/matcher.hpp"
 #include "opto/mulnode.hpp"
 #include "opto/phaseX.hpp"
 #include "opto/subnode.hpp"
@@ -320,6 +321,25 @@ Node *AddINode::Ideal(PhaseGVN *phase, bool can_reshape) {
     }
   }
 
+  // Convert (x >>> rshift) + (x << lshift) into RotateRight(x, rshift) when rshift + lshift == 32
+  if (Matcher::match_rule_supported(Op_RotateRight)) {
+    if ((op1 == Op_URShiftI && op2 == Op_LShiftI) || (op1 == Op_LShiftI && op2 == Op_URShiftI)) {
+      Node* urshift = (op1 == Op_URShiftI) ? in1 : in2;
+      Node* lshift  = (op1 == Op_LShiftI)  ? in1 : in2;
+      if (urshift->in(1) == lshift->in(1)) {
+        const TypeInt* tr = phase->type(urshift->in(2))->isa_int();
+        const TypeInt* tl = phase->type(lshift->in(2))->isa_int();
+        if (tr != NULL && tr->is_con() && tl != NULL && tl->is_con()) {
+          int rcon = tr->get_con() & 31;
+          int lcon = tl->get_con() & 31;
+          if (rcon != 0 && ((rcon + lcon) & 31) == 0) {
+            return new (phase->C) RotateRightNode(urshift->in(1), phase->intcon(rcon), TypeInt::INT);
+          }
+        }
+      }
+    }
+  }
+
   return AddNode::Ideal(phase, can_reshape);
 }
 
@@ -436,6 +456,25 @@ Node *AddLNode::Ideal(PhaseGVN *phase, bool can_reshape) {
       0 ) {
     Node *shift = phase->transform(new (phase->C) LShiftLNode(in1,phase->intcon(1)));
     return new (phase->C) AddLNode(shift,in2->in(2));
+  }
+
+  // Convert (x >>> rshift) + (x << lshift) into RotateRight(x, rshift) when rshift + lshift == 64
+  if (Matcher::match_rule_supported(Op_RotateRight)) {
+    if ((op1 == Op_URShiftL && op2 == Op_LShiftL) || (op1 == Op_LShiftL && op2 == Op_URShiftL)) {
+      Node* urshift = (op1 == Op_URShiftL) ? in1 : in2;
+      Node* lshift  = (op1 == Op_LShiftL)  ? in1 : in2;
+      if (urshift->in(1) == lshift->in(1)) {
+        const TypeInt* tr = phase->type(urshift->in(2))->isa_int();
+        const TypeInt* tl = phase->type(lshift->in(2))->isa_int();
+        if (tr != NULL && tr->is_con() && tl != NULL && tl->is_con()) {
+          int rcon = tr->get_con() & 63;
+          int lcon = tl->get_con() & 63;
+          if (rcon != 0 && ((rcon + lcon) & 63) == 0) {
+            return new (phase->C) RotateRightNode(urshift->in(1), phase->intcon(rcon), TypeLong::LONG);
+          }
+        }
+      }
+    }
   }
 
   return AddNode::Ideal(phase, can_reshape);
@@ -797,6 +836,95 @@ const Type *OrLNode::add_ring( const Type *t0, const Type *t1 ) const {
   return TypeLong::make( r0->get_con() | r1->get_con() );
 }
 
+static inline Node* rotate_shift(PhaseGVN* phase, Node* lshift, Node* rshift, int mask) {
+  // val << var_shift | val >> (0 - var_shift) => rotate_left(val, var_shift)
+  // val >> var_shift | val << (0 - var_shift) => rotate_right(val, var_shift)
+  // val << (32|64 - var_shift) | val >> var_shift => rotate_right(val, var_shift)
+  // val >> (32|64 - var_shift) | val << var_shift => rotate_left(val, var_shift)
+  // val << const_shift | val >> (32|64 - const_shift) => rotate_left(val, const_shift)
+  if (lshift->in(1) != rshift->in(1)) {
+    return NULL;
+  }
+
+  Node* val = lshift->in(1);
+  Node* lshift_src = lshift->in(2);
+  Node* rshift_src = rshift->in(2);
+
+  int shift_mask = (mask == 63) ? -64 : -32;
+  if (lshift_src->Opcode() == Op_AndI &&
+      lshift_src->in(2)->Opcode() == Op_ConI &&
+      (lshift_src->in(2)->get_int() & shift_mask) == 0 &&
+      lshift_src->in(2)->get_int() >= mask) {
+    lshift_src = lshift_src->in(1);
+  }
+  if (rshift_src->Opcode() == Op_AndI &&
+      rshift_src->in(2)->Opcode() == Op_ConI &&
+      (rshift_src->in(2)->get_int() & shift_mask) == 0 &&
+      rshift_src->in(2)->get_int() >= mask) {
+    rshift_src = rshift_src->in(1);
+  }
+
+  const Type* etype = mask == 31 ? (const Type*)TypeInt::INT : (const Type*)TypeLong::LONG;
+  if (lshift_src->Opcode() == Op_ConI && rshift_src->Opcode() == Op_ConI) {
+    int lcon = lshift_src->get_int() & mask;
+    int rcon = rshift_src->get_int() & mask;
+    if (((lcon + rcon) & mask) == 0) {
+      if (Matcher::match_rule_supported(Op_RotateLeft)) {
+        return new (phase->C) RotateLeftNode(val, phase->intcon(lcon), etype);
+      } else if (Matcher::match_rule_supported(Op_RotateRight)) {
+        return new (phase->C) RotateRightNode(val, phase->intcon(rcon), etype);
+      }
+    }
+  } else if (rshift_src->Opcode() == Op_SubI &&
+             rshift_src->in(1)->Opcode() == Op_ConI &&
+             rshift_src->in(2) == lshift_src &&
+             (rshift_src->in(1)->get_int() & mask) == 0 &&
+             Matcher::match_rule_supported(Op_RotateLeft)) {
+    return new (phase->C) RotateLeftNode(val, lshift_src, etype);
+  } else if (lshift_src->Opcode() == Op_SubI &&
+             lshift_src->in(1)->Opcode() == Op_ConI &&
+             lshift_src->in(2) == rshift_src &&
+             (lshift_src->in(1)->get_int() & mask) == 0 &&
+             Matcher::match_rule_supported(Op_RotateRight)) {
+    return new (phase->C) RotateRightNode(val, rshift_src, etype);
+  }
+  return NULL;
+}
+
+Node* OrINode::Ideal(PhaseGVN* phase, bool can_reshape) {
+  int lopcode = in(1)->Opcode();
+  int ropcode = in(2)->Opcode();
+  if (Matcher::match_rule_supported(Op_RotateLeft) ||
+      Matcher::match_rule_supported(Op_RotateRight)) {
+    Node* rot = NULL;
+    if (lopcode == Op_LShiftI && ropcode == Op_URShiftI) {
+      rot = rotate_shift(phase, in(1), in(2), 31);
+      if (rot != NULL) { return rot; }
+    } else if (lopcode == Op_URShiftI && ropcode == Op_LShiftI) {
+      rot = rotate_shift(phase, in(2), in(1), 31);
+      if (rot != NULL) { return rot; }
+    }
+  }
+  return NULL;
+}
+
+Node* OrLNode::Ideal(PhaseGVN* phase, bool can_reshape) {
+  int lopcode = in(1)->Opcode();
+  int ropcode = in(2)->Opcode();
+  if (Matcher::match_rule_supported(Op_RotateLeft) ||
+      Matcher::match_rule_supported(Op_RotateRight)) {
+    Node* rot = NULL;
+    if (lopcode == Op_LShiftL && ropcode == Op_URShiftL) {
+      rot = rotate_shift(phase, in(1), in(2), 63);
+      if (rot != NULL) { return rot; }
+    } else if (lopcode == Op_URShiftL && ropcode == Op_LShiftL) {
+      rot = rotate_shift(phase, in(2), in(1), 63);
+      if (rot != NULL) { return rot; }
+    }
+  }
+  return NULL;
+}
+
 //=============================================================================
 //------------------------------add_ring---------------------------------------
 // Supplied function returns the sum of the inputs IN THE CURRENT RING.  For
@@ -831,6 +959,37 @@ const Type *XorLNode::add_ring( const Type *t0, const Type *t1 ) const {
 
   // Otherwise just OR them bits.
   return TypeLong::make( r0->get_con() ^ r1->get_con() );
+}
+
+//=============================================================================
+Node* MaxNode::build_min_max(Node* a, Node* b, bool is_max, bool is_unsigned, const Type* t, PhaseGVN& gvn) {
+  bool is_int = gvn.type(a)->isa_int();
+  assert(is_int || gvn.type(a)->isa_long(), "int or long type expected");
+  assert(is_int == (gvn.type(b)->isa_int() != NULL), "types must match");
+  Compile* C = gvn.C;
+  Node* cmp = NULL;
+  if (is_unsigned) {
+    cmp = is_int ? (Node*)new (C) CmpUNode(a, b) : (Node*)new (C) CmpULNode(a, b);
+  } else {
+    cmp = is_int ? (Node*)new (C) CmpINode(a, b) : (Node*)new (C) CmpLNode(a, b);
+  }
+  cmp = gvn.transform(cmp);
+  Node* bol = gvn.transform(new (C) BoolNode(cmp, is_max ? BoolTest::lt : BoolTest::gt));
+  return gvn.transform(CMoveNode::make(C, NULL, bol, a, b, t));
+}
+
+Node* MaxNode::build_min_max_diff_with_zero(Node* a, Node* b, bool is_max, const Type* t, PhaseGVN& gvn) {
+  bool is_int = gvn.type(a)->isa_int();
+  assert(is_int || gvn.type(a)->isa_long(), "int or long type expected");
+  assert(is_int == (gvn.type(b)->isa_int() != NULL), "types must match");
+  Compile* C = gvn.C;
+  Node* zero = is_int ? (Node*)gvn.intcon(0) : (Node*)gvn.longcon(0);
+  Node* cmp = is_int ? (Node*)new (C) CmpINode(a, b) : (Node*)new (C) CmpLNode(a, b);
+  Node* sub = is_int ? (Node*)new (C) SubINode(a, b) : (Node*)new (C) SubLNode(a, b);
+  sub = gvn.transform(sub);
+  cmp = gvn.transform(cmp);
+  Node* bol = gvn.transform(new (C) BoolNode(cmp, is_max ? BoolTest::lt : BoolTest::gt));
+  return gvn.transform(CMoveNode::make(C, NULL, bol, sub, zero, t));
 }
 
 //=============================================================================
@@ -943,4 +1102,185 @@ const Type *MinINode::add_ring( const Type *t0, const Type *t1 ) const {
 
   // Otherwise just MIN them bits.
   return TypeInt::make( MIN2(r0->_lo,r1->_lo), MIN2(r0->_hi,r1->_hi), MAX2(r0->_widen,r1->_widen) );
+}
+
+//=============================================================================
+MaxLNode::MaxLNode(Compile* C, Node* in1, Node* in2) : MaxNode(in1, in2) {
+  if (!Matcher::match_rule_supported(Op_MaxL)) {
+    init_flags(Flag_is_macro);
+    C->add_macro_node(this);
+  }
+}
+
+MaxLNode::MaxLNode(Node* in1, Node* in2) : MaxNode(in1, in2) {
+  if (!Matcher::match_rule_supported(Op_MaxL)) {
+    init_flags(Flag_is_macro);
+    Compile::current()->add_macro_node(this);
+  }
+}
+
+//------------------------------add_ring---------------------------------------
+// Supplied function returns the sum of the inputs.
+const Type* MaxLNode::add_ring(const Type* t0, const Type* t1) const {
+  const TypeLong* r0 = t0->is_long(); // Handy access
+  const TypeLong* r1 = t1->is_long();
+
+  // Otherwise just MAX them bits.
+  return TypeLong::make(MAX2(r0->_lo, r1->_lo), MAX2(r0->_hi, r1->_hi), MAX2(r0->_widen, r1->_widen));
+}
+
+//------------------------------Idealize---------------------------------------
+Node* MaxLNode::Ideal(PhaseGVN* phase, bool can_reshape) {
+  Node* n = AddNode::Ideal(phase, can_reshape);
+  if (n != NULL) {
+    return n;
+  }
+  if (phase->C->major_progress()) {
+    return NULL;
+  }
+  if (!Matcher::match_rule_supported(Op_MaxL)) {
+    return signed_max(in(1), in(2), bottom_type(), *phase);
+  }
+  return NULL;
+}
+
+//=============================================================================
+MinLNode::MinLNode(Compile* C, Node* in1, Node* in2) : MaxNode(in1, in2) {
+  if (!Matcher::match_rule_supported(Op_MinL)) {
+    init_flags(Flag_is_macro);
+    C->add_macro_node(this);
+  }
+}
+
+MinLNode::MinLNode(Node* in1, Node* in2) : MaxNode(in1, in2) {
+  if (!Matcher::match_rule_supported(Op_MinL)) {
+    init_flags(Flag_is_macro);
+    Compile::current()->add_macro_node(this);
+  }
+}
+
+//------------------------------add_ring---------------------------------------
+// Supplied function returns the sum of the inputs.
+const Type* MinLNode::add_ring(const Type* t0, const Type* t1) const {
+  const TypeLong* r0 = t0->is_long(); // Handy access
+  const TypeLong* r1 = t1->is_long();
+
+  // Otherwise just MIN them bits.
+  return TypeLong::make(MIN2(r0->_lo, r1->_lo), MIN2(r0->_hi, r1->_hi), MAX2(r0->_widen, r1->_widen));
+}
+
+//------------------------------Idealize---------------------------------------
+Node* MinLNode::Ideal(PhaseGVN* phase, bool can_reshape) {
+  Node* n = AddNode::Ideal(phase, can_reshape);
+  if (n != NULL) {
+    return n;
+  }
+  if (phase->C->major_progress()) {
+    return NULL;
+  }
+  if (!Matcher::match_rule_supported(Op_MinL)) {
+    return signed_min(in(1), in(2), bottom_type(), *phase);
+  }
+  return NULL;
+}
+
+//=============================================================================
+//------------------------------add_ring---------------------------------------
+// Supplied function returns the sum of the inputs.
+const Type *MaxFNode::add_ring(const Type *t0, const Type *t1) const {
+  if (t0 == Type::FLOAT || t1 == Type::FLOAT) return Type::FLOAT;
+
+  const TypeF *r0 = t0->is_float_constant();
+  const TypeF *r1 = t1->is_float_constant();
+
+  if (r0->is_nan()) {
+    return r0;
+  }
+  if (r1->is_nan()) {
+    return r1;
+  }
+
+  float f0 = r0->getf();
+  float f1 = r1->getf();
+  if (f0 != 0.0f || f1 != 0.0f) {
+    return f0 > f1 ? r0 : r1;
+  }
+
+  // handle max of 0.0, -0.0 case.
+  return (jint_cast(f0) >= jint_cast(f1)) ? r0 : r1;
+}
+
+//------------------------------add_ring---------------------------------------
+// Supplied function returns the sum of the inputs.
+const Type *MinFNode::add_ring(const Type *t0, const Type *t1) const {
+  if (t0 == Type::FLOAT || t1 == Type::FLOAT) return Type::FLOAT;
+
+  const TypeF *r0 = t0->is_float_constant();
+  const TypeF *r1 = t1->is_float_constant();
+
+  if (r0->is_nan()) {
+    return r0;
+  }
+  if (r1->is_nan()) {
+    return r1;
+  }
+
+  float f0 = r0->getf();
+  float f1 = r1->getf();
+  if (f0 != 0.0f || f1 != 0.0f) {
+    return f0 < f1 ? r0 : r1;
+  }
+
+  // handle min of 0.0, -0.0 case.
+  return (jint_cast(f0) < jint_cast(f1)) ? r0 : r1;
+}
+
+//------------------------------add_ring---------------------------------------
+// Supplied function returns the sum of the inputs.
+const Type *MaxDNode::add_ring(const Type *t0, const Type *t1) const {
+  if (t0 == Type::DOUBLE || t1 == Type::DOUBLE) return Type::DOUBLE;
+
+  const TypeD *r0 = t0->is_double_constant();
+  const TypeD *r1 = t1->is_double_constant();
+
+  if (r0->is_nan()) {
+    return r0;
+  }
+  if (r1->is_nan()) {
+    return r1;
+  }
+
+  double d0 = r0->getd();
+  double d1 = r1->getd();
+  if (d0 != 0.0 || d1 != 0.0) {
+    return d0 > d1 ? r0 : r1;
+  }
+
+  // handle max of 0.0, -0.0 case.
+  return (jlong_cast(d0) >= jlong_cast(d1)) ? r0 : r1;
+}
+
+//------------------------------add_ring---------------------------------------
+// Supplied function returns the sum of the inputs.
+const Type *MinDNode::add_ring(const Type *t0, const Type *t1) const {
+  if (t0 == Type::DOUBLE || t1 == Type::DOUBLE) return Type::DOUBLE;
+
+  const TypeD *r0 = t0->is_double_constant();
+  const TypeD *r1 = t1->is_double_constant();
+
+  if (r0->is_nan()) {
+    return r0;
+  }
+  if (r1->is_nan()) {
+    return r1;
+  }
+
+  double d0 = r0->getd();
+  double d1 = r1->getd();
+  if (d0 != 0.0 || d1 != 0.0) {
+    return d0 < d1 ? r0 : r1;
+  }
+
+  // handle min of 0.0, -0.0 case.
+  return (jlong_cast(d0) < jlong_cast(d1)) ? r0 : r1;
 }

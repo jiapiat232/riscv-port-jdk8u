@@ -41,6 +41,11 @@ class MacroAssembler: public Assembler {
 
   MacroAssembler(CodeBuffer* code) : Assembler(code) {}
 
+  void bind(Label& L) {
+    Assembler::bind(L);
+    code()->clear_last_insn();
+  }
+
   void align(int modulus, int extra_offset = 0) {
     while ((offset() + extra_offset) % modulus != 0) {
       nop();
@@ -197,6 +202,13 @@ class MacroAssembler: public Assembler {
   void bge(Register rs1, Register rs2, Label& L, bool is_far = false);
   void bltu(Register rs1, Register rs2, Label& L, bool is_far = false);
   void bgeu(Register rs1, Register rs2, Label& L, bool is_far = false);
+
+  void beq(Register rs1, Register rs2, const address dest)  { assert(dest != NULL, "null target"); beq(rs1, rs2, (int32_t)(dest - pc())); }
+  void bne(Register rs1, Register rs2, const address dest)  { assert(dest != NULL, "null target"); bne(rs1, rs2, (int32_t)(dest - pc())); }
+  void blt(Register rs1, Register rs2, const address dest)  { assert(dest != NULL, "null target"); blt(rs1, rs2, (int32_t)(dest - pc())); }
+  void bge(Register rs1, Register rs2, const address dest)  { assert(dest != NULL, "null target"); bge(rs1, rs2, (int32_t)(dest - pc())); }
+  void bltu(Register rs1, Register rs2, const address dest) { assert(dest != NULL, "null target"); bltu(rs1, rs2, (int32_t)(dest - pc())); }
+  void bgeu(Register rs1, Register rs2, const address dest) { assert(dest != NULL, "null target"); bgeu(rs1, rs2, (int32_t)(dest - pc())); }
 
   void bgt(Register rs1, Register rs2, Label& L, bool is_far = false)  { blt(rs2, rs1, L, is_far); }
   void ble(Register rs1, Register rs2, Label& L, bool is_far = false)  { bge(rs2, rs1, L, is_far); }
@@ -511,6 +523,7 @@ class MacroAssembler: public Assembler {
   void addw(Register Rd, Register Rn, int64_t increment, Register tmp = t0);
   void sub(Register Rd, Register Rn, int64_t decrement, Register tmp = t0);
   void subw(Register Rd, Register Rn, int64_t decrement, Register tmp = t0);
+  void subiw(Register Rd, Register Rn, int32_t imm) { addiw(Rd, Rn, -imm); }
   void andi(Register Rd, Register Rn, int64_t imm, Register tmp = t0);
   void orptr(Address adr, RegisterOrConstant src, Register tmp1 = t0, Register tmp2 = t1);
 
@@ -539,6 +552,119 @@ class MacroAssembler: public Assembler {
 
   static const int zero_words_block_size;
   address zero_words(Register ptr, Register cnt);
+
+  // -------------------------------------------------------------
+  // CRC32, BigInteger, String & Array Intrinsics
+  // -------------------------------------------------------------
+  enum StrIntrinsicEncoding {
+    LL = 0,
+    LU = 1,
+    UL = 2,
+    UU = 3
+  };
+
+  void inflate_lo32(Register Rd, Register Rs, Register tmp1 = t0, Register tmp2 = t1);
+  void inflate_hi32(Register Rd, Register Rs, Register tmp1 = t0, Register tmp2 = t1);
+  void ctzc_bit(Register Rd, Register Rs, bool isLL = false, Register tmp1 = t0, Register tmp2 = t1);
+  void compute_index(Register haystack, Register trailing_zeros, Register match_mask,
+                     Register result, Register char_tmp, Register tmp, bool haystack_isL);
+  void compute_match_mask(Register src, Register pattern, Register match_mask,
+                          Register mask1, Register mask2);
+
+  // CRC32 code for java.util.zip.CRC32::updateBytes() intrinsic
+  void update_byte_crc32(Register crc, Register val, Register table);
+  void update_word_crc32(Register crc, Register v, Register tmp,
+                         Register table0, Register table1, Register table2, Register table3,
+                         bool upper = false);
+  void kernel_crc32(Register crc, Register buf, Register len,
+                    Register table0, Register table1, Register table2, Register table3,
+                    Register tmp1, Register tmp2, Register tmp3,
+                    Register tmp4, Register tmp5, Register tmp6);
+
+  // UTF-16 String & Array Intrinsics (with both JDK 19 RISC-V and JDK 8u AArch64 overloads)
+  void string_compare(Register str1, Register str2,
+                      Register cnt1, Register cnt2, Register result,
+                      Register tmp1, Register tmp2, Register tmp3,
+                      int ae = UU);
+  void string_compare(Register str1, Register str2,
+                      Register cnt1, Register cnt2, Register result,
+                      Register tmp1);
+
+  void string_equals(Register a1, Register a2,
+                     Register result, Register cnt1,
+                     int elem_size = 2);
+  void string_equals(Register str1, Register str2,
+                     Register cnt, Register result,
+                     Register tmp1);
+
+  void char_arrays_equals(Register ary1, Register ary2,
+                          Register result, Register tmp1);
+  void arrays_equals(Register a1, Register a2,
+                     Register tmp3, Register tmp4,
+                     Register tmp5, Register tmp6,
+                     Register result, Register cnt1,
+                     int elem_size = 2);
+
+  void string_indexof_char_short(Register str1, Register cnt1,
+                                 Register ch, Register result,
+                                 bool isL = false);
+  void string_indexof_char(Register str1, Register cnt1,
+                           Register ch, Register result,
+                           Register tmp1, Register tmp2,
+                           Register tmp3, Register tmp4,
+                           bool isL = false);
+
+  void string_indexof(Register haystack, Register needle,
+                      Register haystack_len, Register needle_len,
+                      Register tmp1, Register tmp2,
+                      Register tmp3, Register tmp4,
+                      Register tmp5, Register tmp6,
+                      Register result, int ae = UU);
+  void string_indexof(Register haystack, Register needle,
+                      Register haystack_len, Register needle_len,
+                      Register tmp1, Register tmp2,
+                      Register tmp3, Register tmp4,
+                      int int_cnt1, Register result);
+  void string_indexof_linearscan(Register haystack, Register needle,
+                                 Register haystack_len, Register needle_len,
+                                 Register tmp1, Register tmp2,
+                                 Register tmp3, Register tmp4,
+                                 int needle_con_cnt, Register result, int ae = UU);
+
+  void encode_iso_array(Register src, Register dst,
+                        Register len, Register result,
+                        Register tmp1, Register tmp2,
+                        Register tmp3, Register tmp4,
+                        bool ascii = false);
+  void encode_iso_array(Register src, Register dst,
+                        Register len, Register result,
+                        Register tmp1, bool ascii = false);
+
+  void mul_add(Register out, Register in, Register offset,
+               Register len, Register k, Register tmp);
+  void cad(Register dst, Register src1, Register src2, Register carry);
+  void cadc(Register dst, Register src1, Register src2, Register carry);
+  void adc(Register dst, Register src1, Register src2, Register carry);
+  void add2_with_carry(Register final_dest_hi, Register dest_hi, Register dest_lo,
+                       Register src1, Register src2, Register carry);
+  void multiply_32_x_32_loop(Register x, Register xstart, Register x_xstart,
+                             Register y, Register y_idx, Register z,
+                             Register carry, Register product,
+                             Register idx, Register kdx);
+  void multiply_64_x_64_loop(Register x, Register xstart, Register x_xstart,
+                             Register y, Register y_idx, Register z,
+                             Register carry, Register product,
+                             Register idx, Register kdx);
+  void multiply_128_x_128_loop(Register y, Register z,
+                               Register carry, Register carry2,
+                               Register idx, Register jdx,
+                               Register yz_idx1, Register yz_idx2,
+                               Register tmp, Register tmp3, Register tmp4,
+                               Register tmp6, Register product_hi);
+  void multiply_to_len(Register x, Register xlen, Register y, Register ylen,
+                       Register z, Register zlen,
+                       Register tmp1, Register tmp2, Register tmp3, Register tmp4,
+                       Register tmp5, Register tmp6, Register product_hi);
 
 #ifdef COMPILER2
   // -------------------------------------------------------------
@@ -595,32 +721,6 @@ class MacroAssembler: public Assembler {
   void minmax_FD(FloatRegister dst,
                  FloatRegister src1, FloatRegister src2,
                  bool is_double, bool is_min);
-
-  void mul_add(Register out, Register in, Register offset,
-               Register len, Register k, Register tmp);
-  void cad(Register dst, Register src1, Register src2, Register carry);
-  void cadc(Register dst, Register src1, Register src2, Register carry);
-  void adc(Register dst, Register src1, Register src2, Register carry);
-  void add2_with_carry(Register final_dest_hi, Register dest_hi, Register dest_lo,
-                       Register src1, Register src2, Register carry);
-  void multiply_32_x_32_loop(Register x, Register xstart, Register x_xstart,
-                             Register y, Register y_idx, Register z,
-                             Register carry, Register product,
-                             Register idx, Register kdx);
-  void multiply_64_x_64_loop(Register x, Register xstart, Register x_xstart,
-                             Register y, Register y_idx, Register z,
-                             Register carry, Register product,
-                             Register idx, Register kdx);
-  void multiply_128_x_128_loop(Register y, Register z,
-                               Register carry, Register carry2,
-                               Register idx, Register jdx,
-                               Register yz_idx1, Register yz_idx2,
-                               Register tmp, Register tmp3, Register tmp4,
-                               Register tmp6, Register product_hi);
-  void multiply_to_len(Register x, Register xlen, Register y, Register ylen,
-                       Register z, Register zlen,
-                       Register tmp1, Register tmp2, Register tmp3, Register tmp4,
-                       Register tmp5, Register tmp6, Register product_hi);
 #endif // COMPILER2
 
   virtual void _call_Unimplemented(address call_site) {

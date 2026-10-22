@@ -224,7 +224,7 @@ void SuperWord::find_adjacent_refs() {
     // alignment is set and vectors will be aligned.
     bool create_pack = true;
     if (memory_alignment(mem_ref, best_iv_adjustment) == 0) {
-      if (!Matcher::misaligned_vectors_ok()) {
+      if (vectors_should_be_aligned()) {
         int vw = vector_width(mem_ref);
         int vw_best = vector_width(best_align_to_mem_ref);
         if (vw > vw_best) {
@@ -249,7 +249,7 @@ void SuperWord::find_adjacent_refs() {
       } else {
         // Allow independent (different type) unaligned memory operations
         // if HW supports them.
-        if (!Matcher::misaligned_vectors_ok()) {
+        if (vectors_should_be_aligned()) {
           create_pack = false;
         } else {
           // Check if packs of the same memory type but
@@ -310,7 +310,7 @@ void SuperWord::find_adjacent_refs() {
           assert(!same_velt_type(s, mem_ref), "sanity");
           memops.push(s);
         }
-        MemNode* best_align_to_mem_ref = find_align_to_ref(memops);
+        best_align_to_mem_ref = find_align_to_ref(memops);
         if (best_align_to_mem_ref == NULL) break;
         best_iv_adjustment = get_iv_adjustment(best_align_to_mem_ref);
         // Restore list.
@@ -452,12 +452,12 @@ bool SuperWord::ref_is_alignable(SWPointer& p) {
   assert(pre_end->stride_is_con(), "pre loop stride is constant");
   int preloop_stride = pre_end->stride_con();
 
-  int span = preloop_stride * p.scale_in_bytes();
+  jlong span = (jlong)preloop_stride * (jlong)p.scale_in_bytes();
   int mem_size = p.memory_size();
   int offset   = p.offset_in_bytes();
   // Stride one accesses are alignable if offset is aligned to memory operation size.
   // Offset can be unaligned when UseUnalignedAccesses is used.
-  if (ABS(span) == mem_size && (ABS(offset) % mem_size) == 0) {
+  if (ABS(span) == mem_size && (ABS((jlong)offset) % mem_size) == 0) {
     return true;
   }
   // If the initial offset from start of the object is computable,
@@ -482,7 +482,7 @@ bool SuperWord::ref_is_alignable(SWPointer& p) {
   Node* init_nd = pre_end->init_trip();
   if (init_nd->is_Con() && p.invar() == NULL) {
     int init = init_nd->bottom_type()->is_int()->get_con();
-    int init_offset = init * p.scale_in_bytes() + offset;
+    jlong init_offset = init * (jlong)p.scale_in_bytes() + offset;
     if (init_offset < 0) { // negative offset from object start?
       return false;        // may happen in dead loop
     }
@@ -522,11 +522,17 @@ int SuperWord::get_iv_adjustment(MemNode* mem_ref) {
   assert(vw > 1, "sanity");
   int iv_adjustment;
   if (scale != 0) {
-    int stride_sign = (scale * iv_stride()) > 0 ? 1 : -1;
+    int stride_sign = ((jlong)scale * iv_stride()) > 0 ? 1 : -1;
     // At least one iteration is executed in pre-loop by default. As result
     // several iterations are needed to align memory operations in main-loop even
     // if offset is 0.
-    int iv_adjustment_in_bytes = (stride_sign * vw - (offset % vw));
+    int offset_rem = offset % vw;
+    int iv_adjustment_in_bytes = (stride_sign * vw - offset_rem);
+    // An additional iteration is needed if the offset is not aligned to the vector width
+    // and the stride is opposite in sign to the offset.
+    if (offset_rem != 0 && ((offset_rem > 0) != (stride_sign > 0))) {
+      iv_adjustment_in_bytes += stride_sign * vw;
+    }
     assert(((ABS(iv_adjustment_in_bytes) % elt_size) == 0),
            err_msg_res("(%d) should be divisible by (%d)", iv_adjustment_in_bytes, elt_size));
     iv_adjustment = iv_adjustment_in_bytes/elt_size;
@@ -2390,7 +2396,12 @@ bool SWPointer::scaled_iv(Node* n) {
     }
   } else if (opc == Op_LShiftI) {
     if (n->in(1) == iv() && n->in(2)->is_Con()) {
-      _scale = 1 << n->in(2)->get_int();
+      int shift = n->in(2)->get_int() & 0x1F;
+      if (shift == 31) {
+        // (1 << 31) is min_jint and later "_scale *= -1;" or "scale * stride" can overflow.
+        return false;
+      }
+      _scale = 1 << shift;
       return true;
     }
   } else if (opc == Op_ConvI2L) {
@@ -2410,9 +2421,23 @@ bool SWPointer::scaled_iv(Node* n) {
       SWPointer tmp(this);
       if (tmp.scaled_iv_plus_offset(n->in(1))) {
         if (tmp._invar == NULL) {
-          int mult = 1 << n->in(2)->get_int();
-          _scale   = tmp._scale  * mult;
-          _offset += tmp._offset * mult;
+          int shift = n->in(2)->get_int() & 0x3F;
+          if (shift >= 31) {
+            return false;
+          }
+          jint mult = 1 << shift;
+          jlong scale = ((jlong)tmp._scale) * mult;
+          if (scale != (jint)scale) {
+            return false;
+          }
+          jlong offset = ((jlong)tmp._offset) * mult;
+          if (offset != (jint)offset) {
+            return false;
+          }
+          if (!maybe_add_to_offset((jint)offset)) {
+            return false;
+          }
+          _scale = (jint)scale;
           return true;
         }
       }
@@ -2427,28 +2452,58 @@ bool SWPointer::scaled_iv(Node* n) {
 bool SWPointer::offset_plus_k(Node* n, bool negate) {
   int opc = n->Opcode();
   if (opc == Op_ConI) {
-    _offset += negate ? -(n->get_int()) : n->get_int();
-    return true;
+    jint k = n->get_int();
+    if (negate) {
+      if (k == min_jint) {
+        // Watch out for overflow: -min_jint overflows a jint.
+        return false;
+      }
+      k = -k;
+    }
+    return maybe_add_to_offset(k);
   } else if (opc == Op_ConL) {
     // Okay if value fits into an int
     const TypeLong* t = n->find_long_type();
     if (t->higher_equal(TypeLong::INT)) {
       jlong loff = n->get_long();
       jint  off  = (jint)loff;
-      _offset += negate ? -off : loff;
-      return true;
+      if (negate) {
+        if (off == min_jint) {
+          return false;
+        }
+        off = -off;
+      }
+      return maybe_add_to_offset(off);
     }
     return false;
   }
   if (_invar != NULL) return false; // already have an invariant
   if (opc == Op_AddI) {
     if (n->in(2)->is_Con() && invariant(n->in(1))) {
+      jint k = n->in(2)->get_int();
+      if (negate) {
+        if (k == min_jint) {
+          return false;
+        }
+        k = -k;
+      }
+      if (!maybe_add_to_offset(k)) {
+        return false;
+      }
       _negate_invar = negate;
       _invar = n->in(1);
-      _offset += negate ? -(n->in(2)->get_int()) : n->in(2)->get_int();
       return true;
     } else if (n->in(1)->is_Con() && invariant(n->in(2))) {
-      _offset += negate ? -(n->in(1)->get_int()) : n->in(1)->get_int();
+      jint k = n->in(1)->get_int();
+      if (negate) {
+        if (k == min_jint) {
+          return false;
+        }
+        k = -k;
+      }
+      if (!maybe_add_to_offset(k)) {
+        return false;
+      }
       _negate_invar = negate;
       _invar = n->in(2);
       return true;
@@ -2456,12 +2511,30 @@ bool SWPointer::offset_plus_k(Node* n, bool negate) {
   }
   if (opc == Op_SubI) {
     if (n->in(2)->is_Con() && invariant(n->in(1))) {
+      jint k = n->in(2)->get_int();
+      if (!negate) {
+        if (k == min_jint) {
+          return false;
+        }
+        k = -k;
+      }
+      if (!maybe_add_to_offset(k)) {
+        return false;
+      }
       _negate_invar = negate;
       _invar = n->in(1);
-      _offset += !negate ? -(n->in(2)->get_int()) : n->in(2)->get_int();
       return true;
     } else if (n->in(1)->is_Con() && invariant(n->in(2))) {
-      _offset += negate ? -(n->in(1)->get_int()) : n->in(1)->get_int();
+      jint k = n->in(1)->get_int();
+      if (negate) {
+        if (k == min_jint) {
+          return false;
+        }
+        k = -k;
+      }
+      if (!maybe_add_to_offset(k)) {
+        return false;
+      }
       _negate_invar = !negate;
       _invar = n->in(2);
       return true;

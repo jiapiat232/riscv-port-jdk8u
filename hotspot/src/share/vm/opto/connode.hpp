@@ -175,6 +175,7 @@ public:
   static CMoveNode *make( Compile *C, Node *c, Node *bol, Node *left, Node *right, const Type *t );
   // Helper function to spot cmove graph shapes
   static Node *is_cmove_id( PhaseTransform *phase, Node *cmp, Node *t, Node *f, BoolNode *b );
+  static Node *Ideal_minmax( PhaseGVN *phase, CMoveNode *cmove );
 };
 
 //------------------------------CMoveDNode-------------------------------------

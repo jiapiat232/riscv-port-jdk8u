@@ -530,11 +530,103 @@ address InterpreterGenerator::generate_Reference_get_entry(void) {
 }
 
 address InterpreterGenerator::generate_CRC32_update_entry() {
-  return NULL;
+  if (UseCRC32Intrinsics) {
+    address entry = __ pc();
+
+    // xmethod: Method*
+    // x19_sender_sp: senderSP must be preserved for slow path
+    // esp: args
+
+    Label slow_path;
+    // If we need a safepoint check, generate full interpreter entry.
+    __ li(t0, (intptr_t)SafepointSynchronize::address_of_state());
+    __ lwu(t0, Address(t0, 0));
+    assert(SafepointSynchronize::_not_synchronized == 0, "rewrite this code");
+    __ bnez(t0, slow_path);
+
+    // We don't generate local frame and don't align stack because
+    // we call stub code and there is no safepoint on this path.
+
+    // Load parameters
+    const Register crc = c_rarg0;  // crc
+    const Register val = c_rarg1;  // source java byte value
+    const Register tbl = c_rarg2;  // scratch
+
+    // Arguments are reversed on java expression stack
+    __ lwu(val, Address(esp, 0));              // byte value
+    __ lwu(crc, Address(esp, wordSize));       // Initial CRC
+
+    __ li(tbl, (intptr_t)StubRoutines::crc_table_addr());
+
+    __ notr(crc, crc); // ~crc
+    __ update_byte_crc32(crc, val, tbl);
+    __ notr(crc, crc); // ~crc
+    __ sign_extend(crc, crc, 32);
+
+    // result in c_rarg0
+    __ andi(sp, x19_sender_sp, -16);
+    __ ret();
+
+    // generate a vanilla native entry as the slow path
+    __ bind(slow_path);
+    (void) generate_native_entry(false);
+    return entry;
+  }
+  return generate_native_entry(false);
 }
 
 address InterpreterGenerator::generate_CRC32_updateBytes_entry(AbstractInterpreter::MethodKind kind) {
-  return NULL;
+  if (UseCRC32Intrinsics) {
+    address entry = __ pc();
+
+    // xmethod: Method*
+    // x19_sender_sp: senderSP must be preserved for slow path
+
+    Label slow_path;
+    // If we need a safepoint check, generate full interpreter entry.
+    __ li(t0, (intptr_t)SafepointSynchronize::address_of_state());
+    __ lwu(t0, Address(t0, 0));
+    assert(SafepointSynchronize::_not_synchronized == 0, "rewrite this code");
+    __ bnez(t0, slow_path);
+
+    // We don't generate local frame and don't align stack because
+    // we call stub code and there is no safepoint on this path.
+
+    // Load parameters
+    const Register crc = c_rarg0;  // crc
+    const Register buf = c_rarg1;  // source java byte array address
+    const Register len = c_rarg2;  // length
+    const Register off = len;      // offset (never overlaps with 'len')
+
+    // Arguments are reversed on java expression stack
+    // Calculate address of start element
+    if (kind == Interpreter::java_util_zip_CRC32_updateByteBuffer) {
+      __ ld(buf, Address(esp, 2 * wordSize)); // long buf
+      __ lwu(off, Address(esp, wordSize));    // offset
+      __ add(buf, buf, off);                  // + offset
+      __ lwu(crc, Address(esp, 4 * wordSize));// Initial CRC
+    } else {
+      __ ld(buf, Address(esp, 2 * wordSize)); // byte[] array
+      __ addi(buf, buf, arrayOopDesc::base_offset_in_bytes(T_BYTE)); // + header size
+      __ lwu(off, Address(esp, wordSize));    // offset
+      __ add(buf, buf, off);                  // + offset
+      __ lwu(crc, Address(esp, 3 * wordSize));// Initial CRC
+    }
+    // Can now load 'len' since we're finished with 'off'
+    __ lwu(len, Address(esp, 0x0));           // Length
+
+    __ andi(sp, x19_sender_sp, -16);          // Restore the caller's SP
+
+    // We are frameless so we can just jump to the stub.
+    __ li(t0, (intptr_t)CAST_FROM_FN_PTR(address, StubRoutines::updateBytesCRC32()));
+    __ jr(t0);
+
+    // generate a vanilla native entry as the slow path
+    __ bind(slow_path);
+    (void) generate_native_entry(false);
+    return entry;
+  }
+  return generate_native_entry(false);
 }
 
 void InterpreterGenerator::bang_stack_shadow_pages(bool native_call) {
@@ -1004,13 +1096,14 @@ address InterpreterGenerator::generate_normal_entry(bool synchronized) {
 address AbstractInterpreterGenerator::generate_method_entry(
                                         AbstractInterpreter::MethodKind kind) {
   bool synchronized = false;
+  bool native = false;
   address entry_point = NULL;
 
   switch (kind) {
   case Interpreter::zerolocals             :                                                                             break;
   case Interpreter::zerolocals_synchronized: synchronized = true;                                                        break;
-  case Interpreter::native                 : entry_point = ((InterpreterGenerator*) this)->generate_native_entry(false); break;
-  case Interpreter::native_synchronized    : entry_point = ((InterpreterGenerator*) this)->generate_native_entry(true);  break;
+  case Interpreter::native                 : native = true;                                                              break;
+  case Interpreter::native_synchronized    : native = true; synchronized = true;                                         break;
   case Interpreter::empty                  : entry_point = ((InterpreterGenerator*) this)->generate_empty_entry();       break;
   case Interpreter::accessor               : entry_point = ((InterpreterGenerator*) this)->generate_accessor_entry();    break;
   case Interpreter::abstract               : entry_point = ((InterpreterGenerator*) this)->generate_abstract_entry();    break;
@@ -1027,16 +1120,20 @@ address AbstractInterpreterGenerator::generate_method_entry(
   case Interpreter::java_lang_ref_reference_get
                                            : entry_point = ((InterpreterGenerator*)this)->generate_Reference_get_entry(); break;
   case Interpreter::java_util_zip_CRC32_update
-                                           : entry_point = ((InterpreterGenerator*)this)->generate_CRC32_update_entry();  break;
+                                           : native = true; entry_point = ((InterpreterGenerator*)this)->generate_CRC32_update_entry();  break;
   case Interpreter::java_util_zip_CRC32_updateBytes
                                            : // fall thru
   case Interpreter::java_util_zip_CRC32_updateByteBuffer
-                                           : entry_point = ((InterpreterGenerator*)this)->generate_CRC32_updateBytes_entry(kind); break;
+                                           : native = true; entry_point = ((InterpreterGenerator*)this)->generate_CRC32_updateBytes_entry(kind); break;
   default                                  : ShouldNotReachHere();                                                       break;
   }
 
   if (entry_point) {
     return entry_point;
+  }
+
+  if (native) {
+    return ((InterpreterGenerator*) this)->generate_native_entry(synchronized);
   }
 
   return ((InterpreterGenerator*) this)->generate_normal_entry(synchronized);

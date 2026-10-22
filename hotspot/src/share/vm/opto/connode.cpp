@@ -107,6 +107,69 @@ matter ever).
 */
 
 
+//------------------------------Ideal_minmax-----------------------------------
+// Helper function to check for CMOVE min/max patterns:
+//   (a < b) ? a : b  --> MinI/MinL(a, b)
+//   (a > b) ? a : b  --> MaxI/MaxL(a, b)
+Node *CMoveNode::Ideal_minmax(PhaseGVN *phase, CMoveNode *cmove) {
+  int opc = cmove->Opcode();
+  if (opc != Op_CMoveI && opc != Op_CMoveL) {
+    return NULL;
+  }
+  Node* bol_n = cmove->in(Condition);
+  if (!bol_n->is_Bool()) {
+    return NULL;
+  }
+  BoolNode* bol = bol_n->as_Bool();
+  Node* cmp = bol->in(1);
+  if ((opc == Op_CMoveI && cmp->Opcode() != Op_CmpI) ||
+      (opc == Op_CMoveL && cmp->Opcode() != Op_CmpL)) {
+    return NULL;
+  }
+  Node* f = cmove->in(IfFalse);
+  Node* t = cmove->in(IfTrue);
+  BoolTest::mask btest = bol->_test._test;
+  bool swapped = false;
+  if (phase->eqv(cmp->in(1), f) && phase->eqv(cmp->in(2), t)) {
+    swapped = false;
+  } else if (phase->eqv(cmp->in(2), f) && phase->eqv(cmp->in(1), t)) {
+    swapped = true;
+  } else {
+    return NULL;
+  }
+  bool is_max = false;
+  switch (btest) {
+    case BoolTest::lt:
+    case BoolTest::le:
+      // cmp(f, t) < 0 ? t : f  ==> max(f, t)
+      // cmp(t, f) < 0 ? t : f  ==> min(f, t)
+      is_max = !swapped;
+      break;
+    case BoolTest::gt:
+    case BoolTest::ge:
+      // cmp(f, t) > 0 ? t : f  ==> min(f, t)
+      // cmp(t, f) > 0 ? t : f  ==> max(f, t)
+      is_max = swapped;
+      break;
+    default:
+      return NULL;
+  }
+  if (opc == Op_CMoveI) {
+    if (is_max && Matcher::match_rule_supported(Op_MaxI)) {
+      return new (phase->C) MaxINode(f, t);
+    } else if (!is_max && Matcher::match_rule_supported(Op_MinI)) {
+      return new (phase->C) MinINode(f, t);
+    }
+  } else if (opc == Op_CMoveL) {
+    if (is_max && Matcher::match_rule_supported(Op_MaxL)) {
+      return new (phase->C) MaxLNode(phase->C, f, t);
+    } else if (!is_max && Matcher::match_rule_supported(Op_MinL)) {
+      return new (phase->C) MinLNode(phase->C, f, t);
+    }
+  }
+  return NULL;
+}
+
 //------------------------------Ideal------------------------------------------
 // Return a node which is more "ideal" than the current node.
 // Move constants to the right.
@@ -119,6 +182,11 @@ Node *CMoveNode::Ideal(PhaseGVN *phase, bool can_reshape) {
           !phase->eqv(in(IfTrue), this), "dead loop in CMoveNode::Ideal" );
   if( phase->type(in(Condition)) == Type::TOP )
     return NULL; // return NULL when Condition is dead
+
+  Node *minmax = Ideal_minmax(phase, this);
+  if (minmax != NULL) {
+    return minmax;
+  }
 
   if( in(IfFalse)->is_Con() && !in(IfTrue)->is_Con() ) {
     if( in(Condition)->is_Bool() ) {

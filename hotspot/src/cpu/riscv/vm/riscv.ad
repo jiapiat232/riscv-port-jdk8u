@@ -320,39 +320,6 @@ reg_class all_reg32(
     R31
 );
 
-// Class for any 32 bit integer registers (excluding zr)
-reg_class any_reg32(
-    R1,
-    R2,
-    R3,
-    R4,
-    R7,
-    R8,
-    R9,
-    R10,
-    R11,
-    R12,
-    R13,
-    R14,
-    R15,
-    R16,
-    R17,
-    R18,
-    R19,
-    R20,
-    R21,
-    R22,
-    R23,
-    R24,
-    R25,
-    R26,
-    R27,
-    R28,
-    R29,
-    R30,
-    R31
-);
-
 // Singleton class for R10 int register
 reg_class int_r10_reg(R10);
 
@@ -399,39 +366,6 @@ reg_class all_reg(
     R31, R31_H
 );
 
-// Class for all long integer registers (excluding zr)
-reg_class any_reg(
-    R1,  R1_H,
-    R2,  R2_H,
-    R3,  R3_H,
-    R4,  R4_H,
-    R7,  R7_H,
-    R8,  R8_H,
-    R9,  R9_H,
-    R10, R10_H,
-    R11, R11_H,
-    R12, R12_H,
-    R13, R13_H,
-    R14, R14_H,
-    R15, R15_H,
-    R16, R16_H,
-    R17, R17_H,
-    R18, R18_H,
-    R19, R19_H,
-    R20, R20_H,
-    R21, R21_H,
-    R22, R22_H,
-    R23, R23_H,
-    R24, R24_H,
-    R25, R25_H,
-    R26, R26_H,
-    R27, R27_H,
-    R28, R28_H,
-    R29, R29_H,
-    R30, R30_H,
-    R31, R31_H
-);
-
 // Class for non-allocatable 32 bit registers
 reg_class non_allocatable_reg32(
     R0,                       // zr
@@ -439,9 +373,7 @@ reg_class non_allocatable_reg32(
     R2,                       // sp
     R3,                       // gp
     R4,                       // tp
-    R8,                       // fp
-    R23,                      // java thread
-    R27                       // heapbase
+    R23                       // java thread
 );
 
 // Class for non-allocatable 64 bit registers
@@ -451,117 +383,56 @@ reg_class non_allocatable_reg(
     R2,  R2_H,                // sp
     R3,  R3_H,                // gp
     R4,  R4_H,                // tp
-    R8,  R8_H,                // fp
-    R23, R23_H,               // java thread
-    R27, R27_H                // heapbase
+    R23, R23_H                // java thread
 );
 
-reg_class no_special_reg32(
-    R7,
-    R9,
-    R10,
-    R11,
-    R12,
-    R13,
-    R14,
-    R15,
-    R16,
-    R17,
-    R18,
-    R19,
-    R20,
-    R21,
-    R22,
-    R24,
-    R25,
-    R26,
-    R28,
-    R29,
-    R30,
-    R31
-);
+// Class for any 32 bit integer registers
+reg_class any_reg32 %{
+    if (!_reg_masks_initialized) {
+      reg_mask_init();
+    }
+    return _ANY_REG32_mask;
+%}
 
-reg_class no_special_reg(
-    R7,  R7_H,
-    R9,  R9_H,
-    R10, R10_H,
-    R11, R11_H,
-    R12, R12_H,
-    R13, R13_H,
-    R14, R14_H,
-    R15, R15_H,
-    R16, R16_H,
-    R17, R17_H,
-    R18, R18_H,
-    R19, R19_H,
-    R20, R20_H,
-    R21, R21_H,
-    R22, R22_H,
-    R24, R24_H,
-    R25, R25_H,
-    R26, R26_H,
-    R28, R28_H,
-    R29, R29_H,
-    R30, R30_H,
-    R31, R31_H
-);
+// Class for all long integer registers
+reg_class any_reg %{
+    if (!_reg_masks_initialized) {
+      reg_mask_init();
+    }
+    return _ANY_REG_mask;
+%}
 
-reg_class ptr_reg(
-    R1,  R1_H,
-    R2,  R2_H,
-    R3,  R3_H,
-    R4,  R4_H,
-    R7,  R7_H,
-    R8,  R8_H,
-    R9,  R9_H,
-    R10, R10_H,
-    R11, R11_H,
-    R12, R12_H,
-    R13, R13_H,
-    R14, R14_H,
-    R15, R15_H,
-    R16, R16_H,
-    R17, R17_H,
-    R18, R18_H,
-    R19, R19_H,
-    R20, R20_H,
-    R21, R21_H,
-    R22, R22_H,
-    R23, R23_H,
-    R24, R24_H,
-    R25, R25_H,
-    R26, R26_H,
-    R27, R27_H,
-    R28, R28_H,
-    R29, R29_H,
-    R30, R30_H,
-    R31, R31_H
-);
+// Class for allocatable 32 bit integer registers
+reg_class no_special_reg32 %{
+    if (!_reg_masks_initialized) {
+      reg_mask_init();
+    }
+    return _NO_SPECIAL_REG32_mask;
+%}
 
-reg_class no_special_ptr_reg(
-    R7,  R7_H,
-    R9,  R9_H,
-    R10, R10_H,
-    R11, R11_H,
-    R12, R12_H,
-    R13, R13_H,
-    R14, R14_H,
-    R15, R15_H,
-    R16, R16_H,
-    R17, R17_H,
-    R18, R18_H,
-    R19, R19_H,
-    R20, R20_H,
-    R21, R21_H,
-    R22, R22_H,
-    R24, R24_H,
-    R25, R25_H,
-    R26, R26_H,
-    R28, R28_H,
-    R29, R29_H,
-    R30, R30_H,
-    R31, R31_H
-);
+// Class for allocatable 64 bit integer registers
+reg_class no_special_reg %{
+    if (!_reg_masks_initialized) {
+      reg_mask_init();
+    }
+    return _NO_SPECIAL_REG_mask;
+%}
+
+// Class for 64 bit pointer registers
+reg_class ptr_reg %{
+    if (!_reg_masks_initialized) {
+      reg_mask_init();
+    }
+    return _PTR_REG_mask;
+%}
+
+// Class for allocatable 64 bit pointer registers
+reg_class no_special_ptr_reg %{
+    if (!_reg_masks_initialized) {
+      reg_mask_init();
+    }
+    return _NO_SPECIAL_PTR_REG_mask;
+%}
 
 // Class for 64 bit register r10
 reg_class r10_reg(
@@ -802,6 +673,16 @@ source_hpp %{
 #include "opto/regalloc.hpp"
 #include "opto/runtime.hpp"
 
+extern RegMask _ANY_REG_mask;
+extern RegMask _ANY_REG32_mask;
+extern RegMask _PTR_REG_mask;
+extern RegMask _NO_SPECIAL_REG_mask;
+extern RegMask _NO_SPECIAL_REG32_mask;
+extern RegMask _NO_SPECIAL_PTR_REG_mask;
+extern bool _reg_masks_initialized;
+
+void reg_mask_init();
+
 class CallStubImpl {
 
   //--------------------------------------------------------------
@@ -816,7 +697,7 @@ class CallStubImpl {
 
   // number of relocations needed by a call trampoline stub
   static uint reloc_call_trampoline() {
-    return 1;
+    return 5;
   }
 };
 
@@ -838,6 +719,7 @@ class HandlerImpl {
 };
 
 bool is_CAS(int opcode, bool maybe_volatile);
+bool cas_membar_elidable(int opcode);
 
 // predicate controlling translation of CompareAndSwapX
 bool needs_acquiring_load_reserved(const Node *load);
@@ -845,11 +727,61 @@ bool needs_acquiring_load_reserved(const Node *load);
 // predicate controlling translation of StoreCM
 bool unnecessary_storestore(const Node *storecm);
 
+// predicates controlling emit of MemBarAcquire/MemBarRelease
+bool unnecessary_acquire(const Node *barrier);
+bool unnecessary_release(const Node *barrier);
+
 // predicate controlling addressing modes
 bool size_fits_all_mem_uses(AddPNode* addp, int shift);
 %}
 
 source %{
+
+// Derived RegMask with conditionally allocatable registers
+RegMask _ANY_REG_mask;
+RegMask _ANY_REG32_mask;
+RegMask _PTR_REG_mask;
+RegMask _NO_SPECIAL_REG_mask;
+RegMask _NO_SPECIAL_REG32_mask;
+RegMask _NO_SPECIAL_PTR_REG_mask;
+bool _reg_masks_initialized = false;
+
+void reg_mask_init() {
+  if (_reg_masks_initialized) {
+    return;
+  }
+  _reg_masks_initialized = true;
+
+  // Subtract R0(zr) including R0_H
+  _ANY_REG_mask = _ALL_REG_mask;
+  _ANY_REG_mask.Remove(OptoReg::Name(R0_num));
+  _ANY_REG_mask.Remove(OptoReg::Name(R0_H_num));
+
+  _ANY_REG32_mask = _ALL_REG32_mask;
+  _ANY_REG32_mask.Remove(OptoReg::Name(R0_num));
+
+  _PTR_REG_mask = _ANY_REG_mask;
+
+  _NO_SPECIAL_REG_mask = _ALL_REG_mask;
+  _NO_SPECIAL_REG_mask.SUBTRACT(_NON_ALLOCATABLE_REG_mask);
+  // Keep R8 (fp) and R27 (xheapbase) reserved in JDK 8u:
+  // 1. JDK 8u CallStaticJavaHandle (riscv_enc_java_handle_call) saves/restores sp in fp
+  //    across MethodHandle calls (prior to JDK 9 JDK-8068945), and build_frame sets fp.
+  // 2. JDK 8u INTPRESSURE is a compile-time constant (21) in product builds (prior to
+  //    Matcher::int_pressure_limit()), R27 has NS save policy (not saved by UncommonTrapBlob),
+  //    and reinit_heapbase() writes xheapbase whenever UseCompressedOops is enabled.
+  _NO_SPECIAL_REG_mask.Remove(OptoReg::Name(R8_num));
+  _NO_SPECIAL_REG_mask.Remove(OptoReg::Name(R8_H_num));
+  _NO_SPECIAL_REG_mask.Remove(OptoReg::Name(R27_num));
+  _NO_SPECIAL_REG_mask.Remove(OptoReg::Name(R27_H_num));
+
+  _NO_SPECIAL_PTR_REG_mask = _NO_SPECIAL_REG_mask;
+
+  _NO_SPECIAL_REG32_mask = _ALL_REG32_mask;
+  _NO_SPECIAL_REG32_mask.SUBTRACT(_NON_ALLOCATABLE_REG32_mask);
+  _NO_SPECIAL_REG32_mask.Remove(OptoReg::Name(R8_num));
+  _NO_SPECIAL_REG32_mask.Remove(OptoReg::Name(R27_num));
+}
 
 // is_CAS(int opcode, bool maybe_volatile)
 //
@@ -862,6 +794,25 @@ bool is_CAS(int opcode, bool maybe_volatile)
     case Op_CompareAndSwapL:
     case Op_CompareAndSwapP:
     case Op_CompareAndSwapN:
+    case Op_GetAndSetI:
+    case Op_GetAndSetL:
+    case Op_GetAndSetP:
+    case Op_GetAndSetN:
+    case Op_GetAndAddI:
+    case Op_GetAndAddL:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Under JDK-8331949, CompareAndSwap (lr.aq/sc.rl) does not execute the
+// store-conditional on failure, so it does not provide a full fence on failure.
+// Only unconditional AMO instructions (GetAndSet / GetAndAdd, which emit
+// amoswap.aqrl / amoadd.aqrl) allow eliding surrounding MemBars.
+bool cas_membar_elidable(int opcode)
+{
+  switch (opcode) {
     case Op_GetAndSetI:
     case Op_GetAndSetL:
     case Op_GetAndSetP:
@@ -892,6 +843,39 @@ bool needs_acquiring_load_reserved(const Node *n)
   }
   // so we can just return true here
   return true;
+}
+
+bool unnecessary_acquire(const Node *barrier)
+{
+  assert(barrier->is_MemBar(), "expecting a membar");
+  if (UseBarriersForVolatile) {
+    return false;
+  }
+
+  MemBarNode* mb = barrier->as_MemBar();
+  if (mb->trailing_load_store()) {
+    Node* ldst = mb->in(MemBarNode::Precedent);
+    return cas_membar_elidable(ldst->Opcode());
+  }
+  return false;
+}
+
+bool unnecessary_release(const Node *n)
+{
+  assert((n->is_MemBar() && n->Opcode() == Op_MemBarRelease), "expecting a release membar");
+  if (UseBarriersForVolatile) {
+    return false;
+  }
+
+  MemBarNode *barrier = n->as_MemBar();
+  if (!barrier->leading_load_store()) {
+    return false;
+  } else {
+    MemBarNode *trailing_mb = barrier->trailing_membar();
+    Node *mem = trailing_mb->in(MemBarNode::Precedent);
+    assert(mem->is_LoadStore(), "unexpected node");
+    return cas_membar_elidable(mem->Opcode());
+  }
 }
 
 bool unnecessary_storestore(const Node *storecm)
@@ -925,7 +909,7 @@ int MachCallDynamicJavaNode::ret_addr_offset()
 int MachCallRuntimeNode::ret_addr_offset() {
   CodeBlob *cb = CodeCache::find_blob(_entry_point);
   if (cb != NULL) {
-    return 1 * NativeInstruction::instruction_size;
+    return MacroAssembler::far_branch_size();
   } else {
     return 11 * NativeInstruction::instruction_size;
   }
@@ -1429,6 +1413,17 @@ const bool Matcher::match_rule_supported(int opcode) {
     case Op_PopCountI:
     case Op_PopCountL:
       return UsePopCountInstruction;
+
+    case Op_RotateRight:
+    case Op_RotateLeft:
+    case Op_CountLeadingZerosI:
+    case Op_CountLeadingZerosL:
+    case Op_CountTrailingZerosI:
+    case Op_CountTrailingZerosL:
+      return UseZbb;
+
+    case Op_EncodeISOArray:
+      return SpecialEncodeISOArray;
   }
 
   return true; // Per default match rules are supported.
@@ -1851,11 +1846,7 @@ encode %{
     address entry = (address)$meth$$method;
     CodeBlob *cb = CodeCache::find_blob(entry);
     if (cb != NULL) {
-      address call = __ trampoline_call(Address(entry, relocInfo::runtime_call_type));
-      if (call == NULL) {
-        ciEnv::current()->record_failure("CodeCache is full");
-        return;
-      }
+      __ far_call(Address(entry, relocInfo::runtime_call_type), &cbuf);
     } else {
       Label retaddr;
       __ la(t1, retaddr);
@@ -2098,7 +2089,7 @@ frame %{
   interpreter_method_oop_reg(R31);
 
   // Optional: name the operand used by cisc-spilling to access [stack_pointer + offset]
-  cisc_spilling_operand_name(indOffset);
+  // cisc_spilling_operand_name(indOffset);
 
   // Number of stack slots consumed by locking an object
   sync_stack_slots(2);
@@ -2607,13 +2598,37 @@ operand iRegI_R10()
 %}
 
 // Register R12 only
-
+operand iRegI_R12()
+%{
+  constraint(ALLOC_IN_RC(int_r12_reg));
+  match(RegI);
+  match(iRegINoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 // Register R13 only
-
+operand iRegI_R13()
+%{
+  constraint(ALLOC_IN_RC(int_r13_reg));
+  match(RegI);
+  match(iRegINoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 // Register R14 only
-
+operand iRegI_R14()
+%{
+  constraint(ALLOC_IN_RC(int_r14_reg));
+  match(RegI);
+  match(iRegINoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 // Integer 64 bit Register Operands
 operand iRegL()
@@ -2636,8 +2651,27 @@ operand iRegLNoSp()
   interface(REG_INTER);
 %}
 
-// Long 64 bit Register R28 only
+// Long 64 bit Register R11 only
+operand iRegL_R11()
+%{
+  constraint(ALLOC_IN_RC(r11_reg));
+  match(RegL);
+  match(iRegLNoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
+// Long 64 bit Register R28 only
+operand iRegL_R28()
+%{
+  constraint(ALLOC_IN_RC(r28_reg));
+  match(RegL);
+  match(iRegLNoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 // Long 64 bit Register R29 only
 operand iRegL_R29()
@@ -2651,7 +2685,15 @@ operand iRegL_R29()
 %}
 
 // Long 64 bit Register R30 only
-
+operand iRegL_R30()
+%{
+  constraint(ALLOC_IN_RC(r30_reg));
+  match(RegL);
+  match(iRegLNoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 // Pointer Register Operands
 // Pointer Register
@@ -2689,7 +2731,16 @@ operand iRegP_R10()
 %}
 
 // Pointer 64 bit Register R11 only
-
+operand iRegP_R11()
+%{
+  constraint(ALLOC_IN_RC(r11_reg));
+  match(RegP);
+  // match(iRegP);
+  match(iRegPNoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 operand iRegP_R12()
 %{
@@ -2703,7 +2754,16 @@ operand iRegP_R12()
 %}
 
 // Pointer 64 bit Register R13 only
-
+operand iRegP_R13()
+%{
+  constraint(ALLOC_IN_RC(r13_reg));
+  match(RegP);
+  // match(iRegP);
+  match(iRegPNoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
 
 operand iRegP_R14()
 %{
@@ -2719,6 +2779,17 @@ operand iRegP_R14()
 operand iRegP_R15()
 %{
   constraint(ALLOC_IN_RC(r15_reg));
+  match(RegP);
+  // match(iRegP);
+  match(iRegPNoSp);
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand iRegP_R16()
+%{
+  constraint(ALLOC_IN_RC(r16_reg));
   match(RegP);
   // match(iRegP);
   match(iRegPNoSp);
@@ -3999,6 +4070,22 @@ instruct loadN(iRegNNoSp dst, memory mem)
   ins_pipe(iload_reg_mem);
 %}
 
+// Load Unscaled Compressed Pointer into Pointer Register
+instruct loadN2P_unscaled(iRegPNoSp dst, memory mem)
+%{
+  predicate(Universe::narrow_oop_shift() == 0);
+  match(Set dst (DecodeN (LoadN mem)));
+
+  ins_cost(LOAD_COST);
+  format %{ "lwu  $dst, $mem\t# loadN2P_unscaled, compressed ptr, #@loadN2P_unscaled" %}
+
+  ins_encode %{
+    __ lwu(as_Register($dst$$reg), Address(as_Register($mem$$base), $mem$$disp));
+  %}
+
+  ins_pipe(iload_reg_mem);
+%}
+
 // Load Klass Pointer
 instruct loadKlass(iRegPNoSp dst, memory mem)
 %{
@@ -4266,7 +4353,7 @@ instruct storeimmCM0_ordered(immI0 zero, memory mem)
             "sb zr, $mem\t# byte, #@storeimmCM0_ordered" %}
 
   ins_encode %{
-    __ membar(MacroAssembler::LoadStore | MacroAssembler::StoreStore);
+    __ membar(MacroAssembler::StoreStore);
     __ sb(zr, Address(as_Register($mem$$base), $mem$$disp));
   %}
 
@@ -4616,7 +4703,7 @@ instruct compareAndSwapI(iRegINoSp res, indirect mem, iRegI oldval, iRegI newval
 %{
   match(Set res (CompareAndSwapI mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 6 + BRANCH_COST * 4);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{
     "cmpxchg $mem, $oldval, $newval\t# (int) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4632,7 +4719,7 @@ instruct compareAndSwapL(iRegINoSp res, indirect mem, iRegL oldval, iRegL newval
 %{
   match(Set res (CompareAndSwapL mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 6 + BRANCH_COST * 4);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{
     "cmpxchg $mem, $oldval, $newval\t# (long) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4649,7 +4736,7 @@ instruct compareAndSwapP(iRegINoSp res, indirect mem, iRegP oldval, iRegP newval
 
   match(Set res (CompareAndSwapP mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 6 + BRANCH_COST * 4);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{
     "cmpxchg $mem, $oldval, $newval\t# (ptr) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4665,7 +4752,7 @@ instruct compareAndSwapN(iRegINoSp res, indirect mem, iRegN oldval, iRegN newval
 %{
   match(Set res (CompareAndSwapN mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 8 + BRANCH_COST * 4);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{
     "cmpxchg $mem, $oldval, $newval\t# (narrow oop) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4688,7 +4775,7 @@ instruct compareAndSwapIAcq(iRegINoSp res, indirect mem, iRegI oldval, iRegI new
 
   match(Set res (CompareAndSwapI mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 6 + BRANCH_COST * 4);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{
     "cmpxchg_acq $mem, $oldval, $newval\t# (int) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4706,7 +4793,7 @@ instruct compareAndSwapLAcq(iRegINoSp res, indirect mem, iRegL oldval, iRegL new
 
   match(Set res (CompareAndSwapL mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 6 + BRANCH_COST * 4);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{
     "cmpxchg_acq $mem, $oldval, $newval\t# (long) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4724,7 +4811,7 @@ instruct compareAndSwapPAcq(iRegINoSp res, indirect mem, iRegP oldval, iRegP new
 
   match(Set res (CompareAndSwapP mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 6 + BRANCH_COST * 4);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{
     "cmpxchg_acq $mem, $oldval, $newval\t# (ptr) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4742,7 +4829,7 @@ instruct compareAndSwapNAcq(iRegINoSp res, indirect mem, iRegN oldval, iRegN new
 
   match(Set res (CompareAndSwapN mem (Binary oldval newval)));
 
-  ins_cost(LOAD_COST + STORE_COST + ALU_COST * 8 + BRANCH_COST * 4);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{
     "cmpxchg_acq $mem, $oldval, $newval\t# (narrow oop) if $mem == $oldval then $mem <-- $newval\n\t"
@@ -4812,7 +4899,7 @@ instruct get_and_setI(indirect mem, iRegI newv, iRegINoSp prev)
 %{
   match(Set prev (GetAndSetI mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "atomic_xchgw  $prev, $newv, [$mem]\t#@get_and_setI" %}
 
@@ -4827,7 +4914,7 @@ instruct get_and_setL(indirect mem, iRegL newv, iRegLNoSp prev)
 %{
   match(Set prev (GetAndSetL mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "atomic_xchg  $prev, $newv, [$mem]\t#@get_and_setL" %}
 
@@ -4842,7 +4929,7 @@ instruct get_and_setN(indirect mem, iRegN newv, iRegINoSp prev)
 %{
   match(Set prev (GetAndSetN mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "atomic_xchgwu $prev, $newv, [$mem]\t#@get_and_setN" %}
 
@@ -4857,7 +4944,7 @@ instruct get_and_setP(indirect mem, iRegP newv, iRegPNoSp prev)
 %{
   match(Set prev (GetAndSetP mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "atomic_xchg  $prev, $newv, [$mem]\t#@get_and_setP" %}
 
@@ -4874,7 +4961,7 @@ instruct get_and_setIAcq(indirect mem, iRegI newv, iRegINoSp prev)
 
   match(Set prev (GetAndSetI mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "atomic_xchgw_acq  $prev, $newv, [$mem]\t#@get_and_setIAcq" %}
 
@@ -4891,7 +4978,7 @@ instruct get_and_setLAcq(indirect mem, iRegL newv, iRegLNoSp prev)
 
   match(Set prev (GetAndSetL mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "atomic_xchg_acq  $prev, $newv, [$mem]\t#@get_and_setLAcq" %}
 
@@ -4908,7 +4995,7 @@ instruct get_and_setNAcq(indirect mem, iRegN newv, iRegINoSp prev)
 
   match(Set prev (GetAndSetN mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "atomic_xchgwu_acq $prev, $newv, [$mem]\t#@get_and_setNAcq" %}
 
@@ -4925,7 +5012,7 @@ instruct get_and_setPAcq(indirect mem, iRegP newv, iRegPNoSp prev)
 
   match(Set prev (GetAndSetP mem newv));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "atomic_xchg_acq  $prev, $newv, [$mem]\t#@get_and_setPAcq" %}
 
@@ -4940,7 +5027,7 @@ instruct get_and_addL(indirect mem, iRegLNoSp newval, iRegL incr)
 %{
   match(Set newval (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addL $newval, [$mem], $incr\t#@get_and_addL" %}
 
@@ -4957,7 +5044,7 @@ instruct get_and_addL_no_res(indirect mem, Universe dummy, iRegL incr)
 
   match(Set dummy (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addL [$mem], $incr\t#@get_and_addL_no_res" %}
 
@@ -4972,7 +5059,7 @@ instruct get_and_addLi(indirect mem, iRegLNoSp newval, immLAdd incr)
 %{
   match(Set newval (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addL $newval, [$mem], $incr\t#@get_and_addLi" %}
 
@@ -4989,7 +5076,7 @@ instruct get_and_addLi_no_res(indirect mem, Universe dummy, immLAdd incr)
 
   match(Set dummy (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addL [$mem], $incr\t#@get_and_addLi_no_res" %}
 
@@ -5004,7 +5091,7 @@ instruct get_and_addI(indirect mem, iRegINoSp newval, iRegIorL2I incr)
 %{
   match(Set newval (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addI $newval, [$mem], $incr\t#@get_and_addI" %}
 
@@ -5021,7 +5108,7 @@ instruct get_and_addI_no_res(indirect mem, Universe dummy, iRegIorL2I incr)
 
   match(Set dummy (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addI [$mem], $incr\t#@get_and_addI_no_res" %}
 
@@ -5036,7 +5123,7 @@ instruct get_and_addIi(indirect mem, iRegINoSp newval, immIAdd incr)
 %{
   match(Set newval (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addI $newval, [$mem], $incr\t#@get_and_addIi" %}
 
@@ -5053,7 +5140,7 @@ instruct get_and_addIi_no_res(indirect mem, Universe dummy, immIAdd incr)
 
   match(Set dummy (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(2 * VOLATILE_REF_COST);
 
   format %{ "get_and_addI [$mem], $incr\t#@get_and_addIi_no_res" %}
 
@@ -5070,7 +5157,7 @@ instruct get_and_addLAcq(indirect mem, iRegLNoSp newval, iRegL incr)
 
   match(Set newval (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addL_acq $newval, [$mem], $incr\t#@get_and_addLAcq" %}
 
@@ -5086,7 +5173,7 @@ instruct get_and_addL_no_resAcq(indirect mem, Universe dummy, iRegL incr) %{
 
   match(Set dummy (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addL_acq [$mem], $incr\t#@get_and_addL_no_resAcq" %}
 
@@ -5103,7 +5190,7 @@ instruct get_and_addLiAcq(indirect mem, iRegLNoSp newval, immLAdd incr)
 
   match(Set newval (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addL_acq $newval, [$mem], $incr\t#@get_and_addLiAcq" %}
 
@@ -5120,7 +5207,7 @@ instruct get_and_addLi_no_resAcq(indirect mem, Universe dummy, immLAdd incr)
 
   match(Set dummy (GetAndAddL mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addL_acq [$mem], $incr\t#@get_and_addLi_no_resAcq" %}
 
@@ -5137,7 +5224,7 @@ instruct get_and_addIAcq(indirect mem, iRegINoSp newval, iRegIorL2I incr)
 
   match(Set newval (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addI_acq $newval, [$mem], $incr\t#@get_and_addIAcq" %}
 
@@ -5154,7 +5241,7 @@ instruct get_and_addI_no_resAcq(indirect mem, Universe dummy, iRegIorL2I incr)
 
   match(Set dummy (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addI_acq [$mem], $incr\t#@get_and_addI_no_resAcq" %}
 
@@ -5171,7 +5258,7 @@ instruct get_and_addIiAcq(indirect mem, iRegINoSp newval, immIAdd incr)
 
   match(Set newval (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addI_acq $newval, [$mem], $incr\t#@get_and_addIiAcq" %}
 
@@ -5188,7 +5275,7 @@ instruct get_and_addIi_no_resAcq(indirect mem, Universe dummy, immIAdd incr)
 
   match(Set dummy (GetAndAddI mem incr));
 
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "get_and_addI_acq [$mem], $incr\t#@get_and_addIi_no_resAcq" %}
 
@@ -5491,6 +5578,21 @@ instruct mulHiL_rReg(iRegLNoSp dst, iRegL src1, iRegL src2)
   ins_pipe(lmul_reg_reg);
 %}
 
+instruct umulHiL_rReg(iRegLNoSp dst, iRegL src1, iRegL src2)
+%{
+  match(Set dst (UMulHiL src1 src2));
+  ins_cost(IMUL_COST);
+  format %{ "mulhu  $dst, $src1, $src2\t# umulhi, #@umulHiL_rReg" %}
+
+  ins_encode %{
+    __ mulhu(as_Register($dst$$reg),
+             as_Register($src1$$reg),
+             as_Register($src2$$reg));
+  %}
+
+  ins_pipe(lmul_reg_reg);
+%}
+
 // Integer Divide
 
 instruct divI(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2) %{
@@ -5499,6 +5601,19 @@ instruct divI(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2) %{
   format %{ "divw  $dst, $src1, $src2\t#@divI"%}
 
   ins_encode(riscv_enc_divw(dst, src1, src2));
+  ins_pipe(idiv_reg_reg);
+%}
+
+instruct udivI(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2) %{
+  match(Set dst (UDivI src1 src2));
+  ins_cost(IDIVSI_COST);
+  format %{ "divuw  $dst, $src1, $src2\t#@udivI"%}
+
+  ins_encode %{
+    __ divuw(as_Register($dst$$reg),
+             as_Register($src1$$reg),
+             as_Register($src2$$reg));
+  %}
   ins_pipe(idiv_reg_reg);
 %}
 
@@ -5521,6 +5636,19 @@ instruct divL(iRegLNoSp dst, iRegL src1, iRegL src2) %{
   format %{ "div  $dst, $src1, $src2\t#@divL" %}
 
   ins_encode(riscv_enc_div(dst, src1, src2));
+  ins_pipe(ldiv_reg_reg);
+%}
+
+instruct udivL(iRegLNoSp dst, iRegL src1, iRegL src2) %{
+  match(Set dst (UDivL src1 src2));
+  ins_cost(IDIVDI_COST);
+  format %{ "divu  $dst, $src1, $src2\t#@udivL" %}
+
+  ins_encode %{
+    __ divu(as_Register($dst$$reg),
+            as_Register($src1$$reg),
+            as_Register($src2$$reg));
+  %}
   ins_pipe(ldiv_reg_reg);
 %}
 
@@ -5547,6 +5675,19 @@ instruct modI(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2) %{
   ins_pipe(ialu_reg_reg);
 %}
 
+instruct umodI(iRegINoSp dst, iRegIorL2I src1, iRegIorL2I src2) %{
+  match(Set dst (UModI src1 src2));
+  ins_cost(IDIVSI_COST);
+  format %{ "remuw  $dst, $src1, $src2\t#@umodI" %}
+
+  ins_encode %{
+    __ remuw(as_Register($dst$$reg),
+             as_Register($src1$$reg),
+             as_Register($src2$$reg));
+  %}
+  ins_pipe(ialu_reg_reg);
+%}
+
 // Long Remainder
 
 instruct modL(iRegLNoSp dst, iRegL src1, iRegL src2) %{
@@ -5555,6 +5696,19 @@ instruct modL(iRegLNoSp dst, iRegL src1, iRegL src2) %{
   format %{ "rem  $dst, $src1, $src2\t#@modL" %}
 
   ins_encode(riscv_enc_mod(dst, src1, src2));
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct umodL(iRegLNoSp dst, iRegL src1, iRegL src2) %{
+  match(Set dst (UModL src1 src2));
+  ins_cost(IDIVDI_COST);
+  format %{ "remu  $dst, $src1, $src2\t#@umodL" %}
+
+  ins_encode %{
+    __ remu(as_Register($dst$$reg),
+            as_Register($src1$$reg),
+            as_Register($src2$$reg));
+  %}
   ins_pipe(ialu_reg_reg);
 %}
 
@@ -5931,16 +6085,138 @@ instruct mulD_reg_reg(fRegD dst, fRegD src1, fRegD src2) %{
 
 
 // Math.max(FF)F
+instruct maxF_reg_reg(fRegF dst, fRegF src1, fRegF src2) %{
+  match(Set dst (MaxF src1 src2));
 
+  ins_cost(FMUL_SINGLE_COST);
+  format %{ "maxF $dst, $src1, $src2\t#@maxF_reg_reg" %}
+
+  ins_encode %{
+    Label Done, IsNaN;
+    FloatRegister dst_reg = as_FloatRegister($dst$$reg);
+    FloatRegister src1_reg = as_FloatRegister($src1$$reg);
+    FloatRegister src2_reg = as_FloatRegister($src2$$reg);
+    __ feq_s(t0, src1_reg, src1_reg);
+    __ beqz(t0, IsNaN);
+    __ feq_s(t0, src2_reg, src2_reg);
+    __ beqz(t0, IsNaN);
+    __ fmax_s(dst_reg, src1_reg, src2_reg);
+    __ j(Done);
+    __ bind(IsNaN);
+    __ fadd_s(dst_reg, src1_reg, src2_reg);
+    __ bind(Done);
+  %}
+
+  ins_pipe(fp_dop_reg_reg_s);
+%}
 
 // Math.min(FF)F
+instruct minF_reg_reg(fRegF dst, fRegF src1, fRegF src2) %{
+  match(Set dst (MinF src1 src2));
 
+  ins_cost(FMUL_SINGLE_COST);
+  format %{ "minF $dst, $src1, $src2\t#@minF_reg_reg" %}
+
+  ins_encode %{
+    Label Done, IsNaN;
+    FloatRegister dst_reg = as_FloatRegister($dst$$reg);
+    FloatRegister src1_reg = as_FloatRegister($src1$$reg);
+    FloatRegister src2_reg = as_FloatRegister($src2$$reg);
+    __ feq_s(t0, src1_reg, src1_reg);
+    __ beqz(t0, IsNaN);
+    __ feq_s(t0, src2_reg, src2_reg);
+    __ beqz(t0, IsNaN);
+    __ fmin_s(dst_reg, src1_reg, src2_reg);
+    __ j(Done);
+    __ bind(IsNaN);
+    __ fadd_s(dst_reg, src1_reg, src2_reg);
+    __ bind(Done);
+  %}
+
+  ins_pipe(fp_dop_reg_reg_s);
+%}
 
 // Math.max(DD)D
+instruct maxD_reg_reg(fRegD dst, fRegD src1, fRegD src2) %{
+  match(Set dst (MaxD src1 src2));
 
+  ins_cost(FMUL_DOUBLE_COST);
+  format %{ "maxD $dst, $src1, $src2\t#@maxD_reg_reg" %}
+
+  ins_encode %{
+    Label Done, IsNaN;
+    FloatRegister dst_reg = as_FloatRegister($dst$$reg);
+    FloatRegister src1_reg = as_FloatRegister($src1$$reg);
+    FloatRegister src2_reg = as_FloatRegister($src2$$reg);
+    __ feq_d(t0, src1_reg, src1_reg);
+    __ beqz(t0, IsNaN);
+    __ feq_d(t0, src2_reg, src2_reg);
+    __ beqz(t0, IsNaN);
+    __ fmax_d(dst_reg, src1_reg, src2_reg);
+    __ j(Done);
+    __ bind(IsNaN);
+    __ fadd_d(dst_reg, src1_reg, src2_reg);
+    __ bind(Done);
+  %}
+
+  ins_pipe(fp_dop_reg_reg_d);
+%}
 
 // Math.min(DD)D
+instruct minD_reg_reg(fRegD dst, fRegD src1, fRegD src2) %{
+  match(Set dst (MinD src1 src2));
 
+  ins_cost(FMUL_DOUBLE_COST);
+  format %{ "minD $dst, $src1, $src2\t#@minD_reg_reg" %}
+
+  ins_encode %{
+    Label Done, IsNaN;
+    FloatRegister dst_reg = as_FloatRegister($dst$$reg);
+    FloatRegister src1_reg = as_FloatRegister($src1$$reg);
+    FloatRegister src2_reg = as_FloatRegister($src2$$reg);
+    __ feq_d(t0, src1_reg, src1_reg);
+    __ beqz(t0, IsNaN);
+    __ feq_d(t0, src2_reg, src2_reg);
+    __ beqz(t0, IsNaN);
+    __ fmin_d(dst_reg, src1_reg, src2_reg);
+    __ j(Done);
+    __ bind(IsNaN);
+    __ fadd_d(dst_reg, src1_reg, src2_reg);
+    __ bind(Done);
+  %}
+
+  ins_pipe(fp_dop_reg_reg_d);
+%}
+
+instruct copySignF_reg(fRegF dst, fRegF src1, fRegF src2) %{
+  match(Set dst (CopySignF src1 src2));
+
+  ins_cost(XFER_COST);
+  format %{ "fsgnj.s  $dst, $src1, $src2\t#@copySignF_reg" %}
+
+  ins_encode %{
+    __ fsgnj_s(as_FloatRegister($dst$$reg),
+               as_FloatRegister($src1$$reg),
+               as_FloatRegister($src2$$reg));
+  %}
+
+  ins_pipe(fp_dop_reg_reg_s);
+%}
+
+instruct copySignD_reg(fRegD dst, fRegD src1, fRegD src2, immD zero) %{
+  match(Set dst (CopySignD src1 (Binary src2 zero)));
+
+  ins_cost(XFER_COST);
+  format %{ "fsgnj.d  $dst, $src1, $src2\t#@copySignD_reg" %}
+
+  ins_encode %{
+    __ fsgnj_d(as_FloatRegister($dst$$reg),
+               as_FloatRegister($src1$$reg),
+               as_FloatRegister($src2$$reg));
+  %}
+
+  ins_pipe(fp_dop_reg_reg_d);
+%}
 
 instruct divF_reg_reg(fRegF dst, fRegF src1, fRegF src2) %{
   match(Set dst (DivF src1  src2));
@@ -6001,6 +6277,7 @@ instruct negD_reg_reg(fRegD dst, fRegD src) %{
 %}
 
 instruct absI_reg(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(!UseZbb);
   match(Set dst (AbsI src));
 
   ins_cost(ALU_COST * 3);
@@ -6013,6 +6290,26 @@ instruct absI_reg(iRegINoSp dst, iRegIorL2I src) %{
   ins_encode %{
     __ sraiw(t0, as_Register($src$$reg), 0x1f);
     __ addw(as_Register($dst$$reg), as_Register($src$$reg), t0);
+    __ xorr(as_Register($dst$$reg), as_Register($dst$$reg), t0);
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct absL_reg(iRegLNoSp dst, iRegL src) %{
+  predicate(!UseZbb);
+  match(Set dst (AbsL src));
+
+  ins_cost(ALU_COST * 3);
+  format %{
+    "srai  t0, $src, 0x3f\n\t"
+    "add  $dst, $src, t0\n\t"
+    "xorr  $dst, $dst, t0\t#@absL_reg"
+  %}
+
+  ins_encode %{
+    __ srai(t0, as_Register($src$$reg), 0x3f);
+    __ add(as_Register($dst$$reg), as_Register($src$$reg), t0);
     __ xorr(as_Register($dst$$reg), as_Register($dst$$reg), t0);
   %}
 
@@ -6282,6 +6579,7 @@ instruct xorL_reg_imm(iRegLNoSp dst, iRegL src1, immLAdd src2) %{
 // BSWAP Instructions
 
 instruct bytes_reverse_int(iRegINoSp dst, iRegIorL2I src, rFlagsReg cr) %{
+  predicate(!UseZbb);
   match(Set dst (ReverseBytesI src));
   effect(TEMP cr);
 
@@ -6296,6 +6594,7 @@ instruct bytes_reverse_int(iRegINoSp dst, iRegIorL2I src, rFlagsReg cr) %{
 %}
 
 instruct bytes_reverse_long(iRegLNoSp dst, iRegL src, rFlagsReg cr) %{
+  predicate(!UseZbb);
   match(Set dst (ReverseBytesL src));
   effect(TEMP cr);
 
@@ -6310,6 +6609,7 @@ instruct bytes_reverse_long(iRegLNoSp dst, iRegL src, rFlagsReg cr) %{
 %}
 
 instruct bytes_reverse_unsigned_short(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(!UseZbb);
   match(Set dst (ReverseBytesUS src));
 
   ins_cost(ALU_COST * 5);
@@ -6323,6 +6623,7 @@ instruct bytes_reverse_unsigned_short(iRegINoSp dst, iRegIorL2I src) %{
 %}
 
 instruct bytes_reverse_short(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(!UseZbb);
   match(Set dst (ReverseBytesS src));
 
   ins_cost(ALU_COST * 5);
@@ -6340,7 +6641,7 @@ instruct bytes_reverse_short(iRegINoSp dst, iRegIorL2I src) %{
 
 instruct load_fence() %{
   match(LoadFence);
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "#@load_fence" %}
 
@@ -6351,8 +6652,9 @@ instruct load_fence() %{
 %}
 
 instruct membar_acquire() %{
+  predicate(!unnecessary_acquire(n));
   match(MemBarAcquire);
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "#@membar_acquire\n\t"
             "fence ir iorw" %}
@@ -6363,6 +6665,21 @@ instruct membar_acquire() %{
   %}
 
   ins_pipe(pipe_serial);
+%}
+
+instruct unnecessary_membar_acquire() %{
+  predicate(unnecessary_acquire(n));
+  match(MemBarAcquire);
+  ins_cost(0);
+  size(0);
+
+  format %{ "#@unnecessary_membar_acquire (elided)" %}
+
+  ins_encode %{
+    __ block_comment("unnecessary_membar_acquire (elided)");
+  %}
+
+  ins_pipe(pipe_class_empty);
 %}
 
 instruct membar_acquire_lock() %{
@@ -6380,7 +6697,7 @@ instruct membar_acquire_lock() %{
 
 instruct store_fence() %{
   match(StoreFence);
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "#@store_fence" %}
 
@@ -6391,8 +6708,9 @@ instruct store_fence() %{
 %}
 
 instruct membar_release() %{
+  predicate(!unnecessary_release(n));
   match(MemBarRelease);
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "#@membar_release\n\t"
             "fence iorw ow" %}
@@ -6402,6 +6720,21 @@ instruct membar_release() %{
     __ membar(MacroAssembler::LoadStore | MacroAssembler::StoreStore);
   %}
   ins_pipe(pipe_serial);
+%}
+
+instruct unnecessary_membar_release() %{
+  predicate(unnecessary_release(n));
+  match(MemBarRelease);
+  ins_cost(0);
+  size(0);
+
+  format %{ "#@unnecessary_membar_release (elided)" %}
+
+  ins_encode %{
+    __ block_comment("unnecessary_membar_release (elided)");
+  %}
+
+  ins_pipe(pipe_class_empty);
 %}
 
 instruct membar_storestore() %{
@@ -6431,7 +6764,7 @@ instruct membar_release_lock() %{
 
 instruct membar_volatile() %{
   match(MemBarVolatile);
-  ins_cost(ALU_COST);
+  ins_cost(VOLATILE_REF_COST);
 
   format %{ "#@membar_volatile\n\t"
              "fence iorw iorw"%}
@@ -6771,6 +7104,7 @@ instruct convN2I(iRegINoSp dst, iRegN src)
 
 // Convert oop pointer into compressed form
 instruct encodeHeapOop(iRegNNoSp dst, iRegP src) %{
+  predicate(n->bottom_type()->make_ptr()->ptr() != TypePtr::NotNull);
   match(Set dst (EncodeP src));
   ins_cost(ALU_COST);
   format %{ "encode_heap_oop  $dst, $src\t#@encodeHeapOop" %}
@@ -6782,12 +7116,25 @@ instruct encodeHeapOop(iRegNNoSp dst, iRegP src) %{
   ins_pipe(ialu_reg);
 %}
 
+instruct encodeHeapOop_not_null(iRegNNoSp dst, iRegP src) %{
+  predicate(n->bottom_type()->make_ptr()->ptr() == TypePtr::NotNull);
+  match(Set dst (EncodeP src));
+  ins_cost(ALU_COST);
+  format %{ "encode_heap_oop_not_null $dst, $src\t#@encodeHeapOop_not_null" %}
+  ins_encode %{
+    Register s = $src$$Register;
+    Register d = $dst$$Register;
+    __ encode_heap_oop_not_null(d, s);
+  %}
+  ins_pipe(ialu_reg);
+%}
+
 instruct decodeHeapOop(iRegPNoSp dst, iRegN src) %{
   predicate(n->bottom_type()->is_ptr()->ptr() != TypePtr::NotNull &&
             n->bottom_type()->is_ptr()->ptr() != TypePtr::Constant);
   match(Set dst (DecodeN src));
 
-  ins_cost(0);
+  ins_cost(ALU_COST);
   format %{ "decode_heap_oop  $dst, $src\t#@decodeHeapOop" %}
   ins_encode %{
     Register s = $src$$Register;
@@ -6802,7 +7149,7 @@ instruct decodeHeapOop_not_null(iRegPNoSp dst, iRegN src) %{
             n->bottom_type()->is_ptr()->ptr() == TypePtr::Constant);
   match(Set dst (DecodeN src));
 
-  ins_cost(0);
+  ins_cost(ALU_COST);
   format %{ "decode_heap_oop_not_null $dst, $src\t#@decodeHeapOop_not_null" %}
   ins_encode %{
     Register s = $src$$Register;
@@ -6831,7 +7178,7 @@ instruct encodeKlass_not_null(iRegNNoSp dst, iRegP src) %{
 instruct decodeKlass_not_null(iRegPNoSp dst, iRegN src, iRegPNoSp tmp) %{
   match(Set dst (DecodeNKlass src));
 
-  effect(TEMP tmp);
+  effect(TEMP dst, TEMP tmp);
 
   ins_cost(ALU_COST);
   format %{ "decode_klass_not_null  $dst, $src\t#@decodeKlass_not_null" %}
@@ -7168,6 +7515,7 @@ instruct cmpLTMask_reg_zero(iRegINoSp dst, iRegIorL2I op, immI0 zero)
 
 instruct minI_rReg(iRegINoSp dst, iRegI src1, iRegI src2)
 %{
+  predicate(!UseZbb);
   match(Set dst (MinI src1 src2));
 
   effect(DEF dst, USE src1, USE src2);
@@ -7197,6 +7545,7 @@ instruct minI_rReg(iRegINoSp dst, iRegI src1, iRegI src2)
 
 instruct maxI_rReg(iRegINoSp dst, iRegI src1, iRegI src2)
 %{
+  predicate(!UseZbb);
   match(Set dst (MaxI src1 src2));
 
   effect(DEF dst, USE src1, USE src2);
@@ -7220,6 +7569,66 @@ instruct maxI_rReg(iRegINoSp dst, iRegI src1, iRegI src2)
     __ mv(as_Register($dst$$reg), as_Register($src1$$reg));
     __ bind(Ldone);
 
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct minL_rReg(iRegLNoSp dst, iRegL src1, iRegL src2)
+%{
+  predicate(!UseZbb);
+  match(Set dst (MinL src1 src2));
+
+  effect(DEF dst, USE src1, USE src2);
+
+  ins_cost(BRANCH_COST + ALU_COST * 2);
+  format %{
+    "ble $src1, $src2, Lsrc1\t#@minL_rReg\n\t"
+    "mv $dst, $src2\n\t"
+    "j Ldone\n\t"
+    "bind Lsrc1\n\t"
+    "mv $dst, $src1\n\t"
+    "bind\t#@minL_rReg"
+  %}
+
+  ins_encode %{
+    Label Lsrc1, Ldone;
+    __ ble(as_Register($src1$$reg), as_Register($src2$$reg), Lsrc1);
+    __ mv(as_Register($dst$$reg), as_Register($src2$$reg));
+    __ j(Ldone);
+    __ bind(Lsrc1);
+    __ mv(as_Register($dst$$reg), as_Register($src1$$reg));
+    __ bind(Ldone);
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct maxL_rReg(iRegLNoSp dst, iRegL src1, iRegL src2)
+%{
+  predicate(!UseZbb);
+  match(Set dst (MaxL src1 src2));
+
+  effect(DEF dst, USE src1, USE src2);
+
+  ins_cost(BRANCH_COST + ALU_COST * 2);
+  format %{
+    "bge $src1, $src2, Lsrc1\t#@maxL_rReg\n\t"
+    "mv $dst, $src2\n\t"
+    "j Ldone\n\t"
+    "bind Lsrc1\n\t"
+    "mv $dst, $src1\n\t"
+    "bind\t#@maxL_rReg"
+  %}
+
+  ins_encode %{
+    Label Lsrc1, Ldone;
+    __ bge(as_Register($src1$$reg), as_Register($src2$$reg), Lsrc1);
+    __ mv(as_Register($dst$$reg), as_Register($src2$$reg));
+    __ j(Ldone);
+    __ bind(Lsrc1);
+    __ mv(as_Register($dst$$reg), as_Register($src1$$reg));
+    __ bind(Ldone);
   %}
 
   ins_pipe(ialu_reg_reg);
@@ -8904,6 +9313,125 @@ instruct partialSubtypeCheckVsZero(iRegP_R15 result, iRegP_R14 sub, iRegP_R10 su
 
 
 
+
+instruct string_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R14 cnt2,
+                        iRegI_R10 result, iRegP_R28 tmp1, iRegL_R29 tmp2, iRegL_R30 tmp3, rFlagsReg cr)
+%{
+  match(Set result (StrComp (Binary str1 cnt1) (Binary str2 cnt2)));
+  effect(KILL tmp1, KILL tmp2, KILL tmp3, USE_KILL str1, USE_KILL str2, USE_KILL cnt1, USE_KILL cnt2, KILL cr);
+
+  ins_cost(300);
+  format %{ "String Compare $str1,$cnt1,$str2,$cnt2 -> $result\t#@string_compare" %}
+
+  ins_encode %{
+    __ string_compare($str1$$Register, $str2$$Register,
+                      $cnt1$$Register, $cnt2$$Register, $result$$Register,
+                      $tmp1$$Register, $tmp2$$Register, $tmp3$$Register,
+                      MacroAssembler::UU);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct string_equals(iRegP_R11 str1, iRegP_R13 str2, iRegI_R14 cnt,
+                       iRegI_R10 result, rFlagsReg cr)
+%{
+  match(Set result (StrEquals (Binary str1 str2) cnt));
+  effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt, KILL cr);
+
+  ins_cost(300);
+  format %{ "String Equals $str1,$str2,$cnt -> $result\t#@string_equals" %}
+
+  ins_encode %{
+    __ string_equals($str1$$Register, $str2$$Register,
+                     $result$$Register, $cnt$$Register, 2);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct array_equals(iRegP_R11 ary1, iRegP_R12 ary2, iRegI_R10 result,
+                      iRegP_R13 tmp1, iRegP_R14 tmp2, iRegP_R15 tmp3,
+                      iRegP_R16 tmp4, iRegP_R28 tmp5, rFlagsReg cr)
+%{
+  match(Set result (AryEq ary1 ary2));
+  effect(USE_KILL ary1, USE_KILL ary2, TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL tmp5, KILL cr);
+
+  ins_cost(300);
+  format %{ "Array Equals $ary1,$ary2 -> $result\t#@array_equals" %}
+
+  ins_encode %{
+    __ arrays_equals($ary1$$Register, $ary2$$Register,
+                     $tmp1$$Register, $tmp2$$Register, $tmp3$$Register, $tmp4$$Register,
+                     $result$$Register, $tmp5$$Register, 2);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct string_indexof(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R14 cnt2,
+                        iRegI_R10 result, iRegINoSp tmp1, iRegINoSp tmp2,
+                        iRegINoSp tmp3, iRegINoSp tmp4, iRegINoSp tmp5, iRegINoSp tmp6, rFlagsReg cr)
+%{
+  match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 cnt2)));
+  effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1, USE_KILL cnt2, TEMP result,
+         TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, TEMP tmp5, TEMP tmp6, KILL cr);
+
+  ins_cost(300);
+  format %{ "String IndexOf $str1,$cnt1,$str2,$cnt2 -> $result\t#@string_indexof" %}
+
+  ins_encode %{
+    __ string_indexof($str1$$Register, $str2$$Register,
+                      $cnt1$$Register, $cnt2$$Register,
+                      $tmp1$$Register, $tmp2$$Register,
+                      $tmp3$$Register, $tmp4$$Register,
+                      $tmp5$$Register, $tmp6$$Register,
+                      $result$$Register, MacroAssembler::UU);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct string_indexof_con(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2,
+                            immI_le_4 int_cnt2, iRegI_R10 result, iRegINoSp tmp1, iRegINoSp tmp2,
+                            iRegINoSp tmp3, iRegINoSp tmp4, rFlagsReg cr)
+%{
+  match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
+  effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1, TEMP result,
+         TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL cr);
+
+  ins_cost(250);
+  format %{ "String IndexOf $str1,$cnt1,$str2,$int_cnt2 -> $result\t#@string_indexof_con" %}
+
+  ins_encode %{
+    int icnt2 = (int)$int_cnt2$$constant;
+    __ string_indexof_linearscan($str1$$Register, $str2$$Register,
+                                 $cnt1$$Register, zr,
+                                 $tmp1$$Register, $tmp2$$Register,
+                                 $tmp3$$Register, $tmp4$$Register,
+                                 icnt2, $result$$Register, MacroAssembler::UU);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct encode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
+                          iRegI_R10 result, iRegL_R28 tmp1, rFlagsReg cr)
+%{
+  match(Set result (EncodeISOArray src (Binary dst len)));
+  effect(TEMP tmp1, USE_KILL src, USE_KILL dst, USE_KILL len, KILL cr);
+
+  ins_cost(300);
+  format %{ "Encode array $src,$dst,$len -> $result\t#@encode_iso_array" %}
+
+  ins_encode %{
+    __ encode_iso_array($src$$Register, $dst$$Register,
+                        $len$$Register, $result$$Register,
+                        $tmp1$$Register, false);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
 
 // clearing of an array
 instruct clearArray_reg_reg(iRegL_R29 cnt, iRegP_R28 base, Universe dummy)

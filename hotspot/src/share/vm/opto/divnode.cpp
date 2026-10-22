@@ -1323,3 +1323,278 @@ Node *DivModLNode::match( const ProjNode *proj, const Matcher *match ) {
   }
   return new (match->C)MachProjNode(this, proj->_con, rm, ideal_reg);
 }
+
+//=============================================================================
+//------------------------------Identity---------------------------------------
+// If the divisor is 1, we are an identity on the dividend.
+Node* UDivINode::Identity( PhaseTransform* phase ) {
+  return (phase->type( in(2) )->higher_equal(TypeInt::ONE)) ? in(1) : this;
+}
+
+//------------------------------Idealize---------------------------------------
+// Dividing by a power of 2 is a shift.
+Node *UDivINode::Ideal( PhaseGVN *phase, bool can_reshape) {
+  if (in(0) && remove_dead_region(phase, can_reshape))  return this;
+  // Don't bother trying to transform a dead node
+  if( in(0) && in(0)->is_top() )  return NULL;
+
+  const Type *t = phase->type( in(2) );
+  if( t == TypeInt::ONE )       // Identity?
+    return NULL;                // Skip it
+
+  const TypeInt *ti = t->isa_int();
+  if( !ti ) return NULL;
+  if( !ti->is_con() ) return NULL;
+  jint i = ti->get_con();       // Get divisor
+
+  if (i == 0) return NULL;      // Dividing by zero constant does not idealize
+
+  set_req(0, NULL);              // Dividing by a not-zero constant; no faulting
+
+  // Dividing by a power of 2 can beysa simple shift
+  if (is_power_of_2_long((jlong)(juint)i)) {
+    return new (phase->C) URShiftINode(in(1), phase->intcon(exact_log2_long((jlong)(juint)i)));
+  }
+  return this;
+}
+
+//------------------------------Value------------------------------------------
+// A UDivINode divides its inputs.  The third input is a Control input, used to
+// prevent hoisting the divide above an unsafe test.
+const Type *UDivINode::Value( PhaseTransform *phase ) const {
+  // Either input is TOP ==> the result is TOP
+  const Type *t1 = phase->type( in(1) );
+  const Type *t2 = phase->type( in(2) );
+  if( t1 == Type::TOP ) return Type::TOP;
+  if( t2 == Type::TOP ) return Type::TOP;
+
+  // x/x == 1 since we always generate the dynamic divisor check for 0.
+  if( phase->eqv( in(1), in(2) ) )
+    return TypeInt::ONE;
+
+  // Either input is BOTTOM ==> the result is the local BOTTOM
+  const Type *bot = bottom_type();
+  if( (t1 == bot) || (t2 == bot) ||
+      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
+    return bot;
+
+  // If both inputs are constants and divisor is not zero, constant fold it
+  const TypeInt *i1 = t1->is_int();
+  const TypeInt *i2 = t2->is_int();
+
+  if( i1->is_con() && i2->is_con() && i2->get_con() != 0 ) {
+    juint d1 = (juint)i1->get_con(); // Dividend
+    juint d2 = (juint)i2->get_con(); // Divisor
+    return TypeInt::make(d1 / d2);
+  }
+
+  return TypeInt::INT;
+}
+
+//=============================================================================
+//------------------------------Identity---------------------------------------
+// If the divisor is 1, we are an identity on the dividend.
+Node *UDivLNode::Identity( PhaseTransform *phase ) {
+  return (phase->type( in(2) )->higher_equal(TypeLong::ONE)) ? in(1) : this;
+}
+
+//------------------------------Idealize---------------------------------------
+// Dividing by a power of 2 is a shift.
+Node *UDivLNode::Ideal( PhaseGVN *phase, bool can_reshape) {
+  if (in(0) && remove_dead_region(phase, can_reshape))  return this;
+  // Don't bother trying to transform a dead node
+  if( in(0) && in(0)->is_top() )  return NULL;
+
+  const Type *t = phase->type( in(2) );
+  if( t == TypeLong::ONE )      // Identity?
+    return NULL;                // Skip it
+
+  const TypeLong *tl = t->isa_long();
+  if( !tl ) return NULL;
+  if( !tl->is_con() ) return NULL;
+  jlong l = tl->get_con();      // Get divisor
+
+  if (l == 0) return NULL;      // Dividing by zero constant does not idealize
+
+  set_req(0, NULL);             // Dividing by a not-zero constant; no faulting
+
+  if (is_power_of_2_long(l)) {
+    return new (phase->C) URShiftLNode(in(1), phase->intcon(exact_log2_long(l)));
+  }
+  return this;
+}
+
+//------------------------------Value------------------------------------------
+// A UDivLNode divides its inputs.  The third input is a Control input, used to
+// prevent hoisting the divide above an unsafe test.
+const Type *UDivLNode::Value( PhaseTransform *phase ) const {
+  // Either input is TOP ==> the result is TOP
+  const Type *t1 = phase->type( in(1) );
+  const Type *t2 = phase->type( in(2) );
+  if( t1 == Type::TOP ) return Type::TOP;
+  if( t2 == Type::TOP ) return Type::TOP;
+
+  // x/x == 1 since we always generate the dynamic divisor check for 0.
+  if( phase->eqv( in(1), in(2) ) )
+    return TypeLong::ONE;
+
+  // Either input is BOTTOM ==> the result is the local BOTTOM
+  const Type *bot = bottom_type();
+  if( (t1 == bot) || (t2 == bot) ||
+      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
+    return bot;
+
+  // If both inputs are constants and divisor is not zero, constant fold it
+  const TypeLong *i1 = t1->is_long();
+  const TypeLong *i2 = t2->is_long();
+
+  if( i1->is_con() && i2->is_con() && i2->get_con() != 0 ) {
+    julong d1 = (julong)i1->get_con(); // Dividend
+    julong d2 = (julong)i2->get_con(); // Divisor
+    return TypeLong::make(d1 / d2);
+  }
+
+  return TypeLong::LONG;
+}
+
+//=============================================================================
+//------------------------------Idealize---------------------------------------
+Node *UModINode::Ideal(PhaseGVN *phase, bool can_reshape) {
+  // Check for dead control input
+  if( in(0) && remove_dead_region(phase, can_reshape) )  return this;
+  // Don't bother trying to transform a dead node
+  if( in(0) && in(0)->is_top() )  return NULL;
+
+  // Get the modulus
+  const Type *t = phase->type( in(2) );
+  if( t == Type::TOP ) return NULL;
+  const TypeInt *ti = t->is_int();
+
+  // Check for useless control input
+  // Check for excluding mod-zero case
+  if( in(0) && (ti->_hi < 0 || ti->_lo > 0) ) {
+    set_req(0, NULL);        // Yank control input
+    return this;
+  }
+
+  // See if we are MOD'ing by 2^k
+  if( !ti->is_con() ) return NULL;
+  jint con = ti->get_con();
+  if (is_power_of_2_long((jlong)(juint)con)) {
+    return new (phase->C) AndINode(in(1), phase->intcon((juint)con - 1));
+  }
+  return NULL;
+}
+
+//------------------------------Value------------------------------------------
+const Type *UModINode::Value( PhaseTransform *phase ) const {
+  // Either input is TOP ==> the result is TOP
+  const Type *t1 = phase->type( in(1) );
+  const Type *t2 = phase->type( in(2) );
+  if( t1 == Type::TOP ) return Type::TOP;
+  if( t2 == Type::TOP ) return Type::TOP;
+
+  // We always generate the dynamic check for 0.
+  // X MOD 1 is 0
+  if( t2 == TypeInt::ONE ) return TypeInt::ZERO;
+  // X MOD X is 0
+  if( phase->eqv( in(1), in(2) ) ) return TypeInt::ZERO;
+
+  // Either input is BOTTOM ==> the result is the local BOTTOM
+  const Type *bot = bottom_type();
+  if( (t1 == bot) || (t2 == bot) ||
+      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
+    return bot;
+
+  const TypeInt *i1 = t1->is_int();
+  const TypeInt *i2 = t2->is_int();
+  if( i1->is_con() && i2->is_con() && i2->get_con() != 0 ) {
+    juint d1 = (juint)i1->get_con(); // Dividend
+    juint d2 = (juint)i2->get_con(); // Divisor
+    return TypeInt::make(d1 % d2);
+  }
+  return TypeInt::INT;
+}
+
+//=============================================================================
+//------------------------------Idealize---------------------------------------
+Node *UModLNode::Ideal(PhaseGVN *phase, bool can_reshape) {
+  // Check for dead control input
+  if( in(0) && remove_dead_region(phase, can_reshape) )  return this;
+  // Don't bother trying to transform a dead node
+  if( in(0) && in(0)->is_top() )  return NULL;
+
+  // Get the modulus
+  const Type *t = phase->type( in(2) );
+  if( t == Type::TOP ) return NULL;
+  const TypeLong *tl = t->is_long();
+
+  // Check for useless control input
+  // Check for excluding mod-zero case
+  if( in(0) && (tl->_hi < 0 || tl->_lo > 0) ) {
+    set_req(0, NULL);        // Yank control input
+    return this;
+  }
+
+  // See if we are MOD'ing by 2^k
+  if( !tl->is_con() ) return NULL;
+  jlong con = tl->get_con();
+  if (is_power_of_2_long(con)) {
+    return new (phase->C) AndLNode(in(1), phase->longcon((julong)con - 1));
+  }
+  return NULL;
+}
+
+//------------------------------Value------------------------------------------
+const Type *UModLNode::Value( PhaseTransform *phase ) const {
+  // Either input is TOP ==> the result is TOP
+  const Type *t1 = phase->type( in(1) );
+  const Type *t2 = phase->type( in(2) );
+  if( t1 == Type::TOP ) return Type::TOP;
+  if( t2 == Type::TOP ) return Type::TOP;
+
+  // We always generate the dynamic check for 0.
+  // X MOD 1 is 0
+  if( t2 == TypeLong::ONE ) return TypeLong::ZERO;
+  // X MOD X is 0
+  if( phase->eqv( in(1), in(2) ) ) return TypeLong::ZERO;
+
+  // Either input is BOTTOM ==> the result is the local BOTTOM
+  const Type *bot = bottom_type();
+  if( (t1 == bot) || (t2 == bot) ||
+      (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
+    return bot;
+
+  const TypeLong *i1 = t1->is_long();
+  const TypeLong *i2 = t2->is_long();
+  if( i1->is_con() && i2->is_con() && i2->get_con() != 0 ) {
+    julong d1 = (julong)i1->get_con(); // Dividend
+    julong d2 = (julong)i2->get_con(); // Divisor
+    return TypeLong::make(d1 % d2);
+  }
+  return TypeLong::LONG;
+}
+
+//------------------------------make------------------------------------------
+UDivModINode* UDivModINode::make(Compile* C, Node* div_or_mod) {
+  Node* n = div_or_mod;
+  assert(n->Opcode() == Op_UDivI || n->Opcode() == Op_UModI,
+         "only udiv or umod input pattern accepted");
+
+  UDivModINode* divmod = new (C) UDivModINode(n->in(0), n->in(1), n->in(2));
+  Node*         dproj  = new (C) ProjNode(divmod, DivModNode::div_proj_num);
+  Node*         mproj  = new (C) ProjNode(divmod, DivModNode::mod_proj_num);
+  return divmod;
+}
+
+//------------------------------make------------------------------------------
+UDivModLNode* UDivModLNode::make(Compile* C, Node* div_or_mod) {
+  Node* n = div_or_mod;
+  assert(n->Opcode() == Op_UDivL || n->Opcode() == Op_UModL,
+         "only udiv or umod input pattern accepted");
+
+  UDivModLNode* divmod = new (C) UDivModLNode(n->in(0), n->in(1), n->in(2));
+  Node*         dproj  = new (C) ProjNode(divmod, DivModNode::div_proj_num);
+  Node*         mproj  = new (C) ProjNode(divmod, DivModNode::mod_proj_num);
+  return divmod;
+}

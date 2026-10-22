@@ -1,0 +1,1333 @@
+//
+// Copyright (c) 2021, 2024, Oracle and/or its affiliates. All rights reserved.
+// Copyright (c) 2022, Huawei Technologies Co., Ltd. All rights reserved.
+// DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+//
+// This code is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 2 only, as
+// published by the Free Software Foundation.
+//
+// This code is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// version 2 for more details (a copy is included in the LICENSE file that
+// accompanied this code).
+//
+// You should have received a copy of the GNU General Public License version
+// 2 along with this work; if not, write to the Free Software Foundation,
+// Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+//
+// Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+// or visit www.oracle.com if you need additional information or have any
+// questions.
+//
+//
+
+// RISCV Bit-Manipulation Extension (Zba / Zbb / Zbs) Architecture Description File
+
+//----------OPERANDS-----------------------------------------------------------
+
+operand immI_32()
+%{
+  predicate(n->get_int() == 32);
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+operand immI_64()
+%{
+  predicate(n->get_int() == 64);
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+operand immL_1()
+%{
+  predicate(n->get_long() == 1L);
+  match(ConL);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+operand immL_16bits()
+%{
+  predicate(n->get_long() == 0xFFFFL);
+  match(ConL);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+operand uimmI5()
+%{
+  predicate((((uint32_t)n->get_int()) & 0x1f) == (uint32_t)n->get_int());
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+operand uimmI6()
+%{
+  predicate((((uint32_t)n->get_int()) & 0x3f) == (uint32_t)n->get_int());
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+operand immIpowerOf2()
+%{
+  predicate(is_power_of_2((intptr_t)(juint)(n->get_int())));
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+// Single-bit mask in bits 11..30 (positive jint power of 2 not fitting simm12)
+operand immI_single_bitmask()
+%{
+  predicate(n->get_int() > 0 &&
+            !Assembler::is_simm12((int64_t)n->get_int()) &&
+            is_power_of_2((intptr_t)n->get_int()));
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+// Single-bit clear mask in bits 11..30
+operand immI_clear_bitmask()
+%{
+  predicate((~n->get_int()) > 0 &&
+            !Assembler::is_simm12((int64_t)n->get_int()) &&
+            is_power_of_2((intptr_t)(~n->get_int())));
+  match(ConI);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+// Single-bit 64-bit mask in bits 11..63 (not fitting simm12)
+operand immL_single_bitmask()
+%{
+  predicate(!Assembler::is_simm12(n->get_long()) &&
+            is_power_of_2_long(n->get_long()));
+  match(ConL);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+// Single-bit 64-bit clear mask in bits 11..63 (not fitting simm12)
+operand immL_clear_bitmask()
+%{
+  predicate(!Assembler::is_simm12(n->get_long()) &&
+            is_power_of_2_long(~n->get_long()));
+  match(ConL);
+
+  op_cost(0);
+  format %{ %}
+  interface(CONST_INTER);
+%}
+
+//----------INSTRUCTIONS-------------------------------------------------------
+
+// ============================================================================
+// Zba Instructions (Address Generation)
+
+// Convert oop into int for vectors alignment masking
+instruct convP2I_b(iRegINoSp dst, iRegP src) %{
+  predicate(UseZba);
+  match(Set dst (ConvL2I (CastP2X src)));
+
+  ins_cost(ALU_COST);
+  format %{ "zext.w  $dst, $src\t# ptr -> int, #@convP2I_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg), as_Register($src$$reg), zr);
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// int to unsigned long (zero extend)
+instruct convI2UL_reg_reg_b(iRegLNoSp dst, iRegIorL2I src, immL_32bits mask) %{
+  predicate(UseZba);
+  match(Set dst (AndL (ConvI2L src) mask));
+
+  ins_cost(ALU_COST);
+  format %{ "zext.w  $dst, $src\t# i2ul, #@convI2UL_reg_reg_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg), as_Register($src$$reg), zr);
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// And with a low 32-bit mask
+instruct andL_32bits_b(iRegLNoSp dst, iRegL src, immL_32bits mask) %{
+  predicate(UseZba);
+  match(Set dst (AndL src mask));
+
+  ins_cost(ALU_COST);
+  format %{ "zext.w  $dst, $src\t#@andL_32bits_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg), as_Register($src$$reg), zr);
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct addL_reg_reg_and_uxtw_b(iRegLNoSp dst, iRegL src1, iRegL src2, immL_32bits mask) %{
+  predicate(UseZba);
+  match(Set dst (AddL src1 (AndL src2 mask)));
+
+  ins_cost(ALU_COST);
+  format %{ "add.uw  $dst, $src2, $src1\t#@addL_reg_reg_and_uxtw_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg),
+              as_Register($src2$$reg),
+              as_Register($src1$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct addL_reg_reg_convI2UL_b(iRegLNoSp dst, iRegL src1, iRegIorL2I src2, immL_32bits mask) %{
+  predicate(UseZba);
+  match(Set dst (AddL src1 (AndL (ConvI2L src2) mask)));
+
+  ins_cost(ALU_COST);
+  format %{ "add.uw  $dst, $src2, $src1\t#@addL_reg_reg_convI2UL_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg),
+              as_Register($src2$$reg),
+              as_Register($src1$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct addP_reg_reg_and_uxtw_b(iRegPNoSp dst, iRegP src1, iRegL src2, immL_32bits mask) %{
+  predicate(UseZba);
+  match(Set dst (AddP src1 (AndL src2 mask)));
+
+  ins_cost(ALU_COST);
+  format %{ "add.uw  $dst, $src2, $src1\t# ptr, #@addP_reg_reg_and_uxtw_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg),
+              as_Register($src2$$reg),
+              as_Register($src1$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct addP_reg_reg_convI2UL_b(iRegPNoSp dst, iRegP src1, iRegIorL2I src2, immL_32bits mask) %{
+  predicate(UseZba);
+  match(Set dst (AddP src1 (AndL (ConvI2L src2) mask)));
+
+  ins_cost(ALU_COST);
+  format %{ "add.uw  $dst, $src2, $src1\t# ptr, #@addP_reg_reg_convI2UL_b" %}
+
+  ins_encode %{
+    __ add_uw(as_Register($dst$$reg),
+              as_Register($src2$$reg),
+              as_Register($src1$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct slli_uwL_reg_imm_b(iRegLNoSp dst, iRegL src, immL_32bits mask, uimmI6 shift) %{
+  predicate(UseZba);
+  match(Set dst (LShiftL (AndL src mask) shift));
+
+  ins_cost(ALU_COST);
+  format %{ "slli.uw $dst, $src, $shift\t#@slli_uwL_reg_imm_b" %}
+
+  ins_encode %{
+    __ slli_uw(as_Register($dst$$reg),
+               as_Register($src$$reg),
+               $shift$$constant & 0x3f);
+  %}
+
+  ins_pipe(ialu_reg_shift);
+%}
+
+instruct slli_uwL_convI2UL_b(iRegLNoSp dst, iRegIorL2I src, immL_32bits mask, uimmI6 shift) %{
+  predicate(UseZba);
+  match(Set dst (LShiftL (AndL (ConvI2L src) mask) shift));
+
+  ins_cost(ALU_COST);
+  format %{ "slli.uw $dst, $src, $shift\t#@slli_uwL_convI2UL_b" %}
+
+  ins_encode %{
+    __ slli_uw(as_Register($dst$$reg),
+               as_Register($src$$reg),
+               $shift$$constant & 0x3f);
+  %}
+
+  ins_pipe(ialu_reg_shift);
+%}
+
+// Shift Add Pointer
+instruct shaddP_reg_reg_b(iRegPNoSp dst, iRegP src1, iRegL src2, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddP src1 (LShiftL src2 imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd $dst, $src2, $src1, $imm\t# ptr, #@shaddP_reg_reg_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add(rd, rs1, rs2); break;
+      case 2: __ sh2add(rd, rs1, rs2); break;
+      case 3: __ sh3add(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct shaddP_reg_reg_ext_b(iRegPNoSp dst, iRegP src1, iRegI src2, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddP src1 (LShiftL (ConvI2L src2) imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd $dst, $src2, $src1, $imm\t# ptr, #@shaddP_reg_reg_ext_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add(rd, rs1, rs2); break;
+      case 2: __ sh2add(rd, rs1, rs2); break;
+      case 3: __ sh3add(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// Shift Add Long
+instruct shaddL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddL src1 (LShiftL src2 imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd $dst, $src2, $src1, $imm\t#@shaddL_reg_reg_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add(rd, rs1, rs2); break;
+      case 2: __ sh2add(rd, rs1, rs2); break;
+      case 3: __ sh3add(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct shaddL_reg_reg_ext_b(iRegLNoSp dst, iRegL src1, iRegI src2, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddL src1 (LShiftL (ConvI2L src2) imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd $dst, $src2, $src1, $imm\t#@shaddL_reg_reg_ext_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add(rd, rs1, rs2); break;
+      case 2: __ sh2add(rd, rs1, rs2); break;
+      case 3: __ sh3add(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// Shift Add Unsigned Word (sh1add.uw / sh2add.uw / sh3add.uw)
+instruct shadd_uwP_reg_reg_b(iRegPNoSp dst, iRegP src1, iRegL src2, immL_32bits mask, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddP src1 (LShiftL (AndL src2 mask) imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd.uw $dst, $src2, $src1, $imm\t# ptr, #@shadd_uwP_reg_reg_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add_uw(rd, rs1, rs2); break;
+      case 2: __ sh2add_uw(rd, rs1, rs2); break;
+      case 3: __ sh3add_uw(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct shadd_uwP_convI2UL_b(iRegPNoSp dst, iRegP src1, iRegIorL2I src2, immL_32bits mask, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddP src1 (LShiftL (AndL (ConvI2L src2) mask) imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd.uw $dst, $src2, $src1, $imm\t# ptr, #@shadd_uwP_convI2UL_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add_uw(rd, rs1, rs2); break;
+      case 2: __ sh2add_uw(rd, rs1, rs2); break;
+      case 3: __ sh3add_uw(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct shadd_uwL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2, immL_32bits mask, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddL src1 (LShiftL (AndL src2 mask) imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd.uw $dst, $src2, $src1, $imm\t#@shadd_uwL_reg_reg_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add_uw(rd, rs1, rs2); break;
+      case 2: __ sh2add_uw(rd, rs1, rs2); break;
+      case 3: __ sh3add_uw(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct shadd_uwL_convI2UL_b(iRegLNoSp dst, iRegL src1, iRegIorL2I src2, immL_32bits mask, immIScale imm) %{
+  predicate(UseZba);
+  match(Set dst (AddL src1 (LShiftL (AndL (ConvI2L src2) mask) imm)));
+
+  ins_cost(ALU_COST);
+  format %{ "shadd.uw $dst, $src2, $src1, $imm\t#@shadd_uwL_convI2UL_b" %}
+
+  ins_encode %{
+    Register rd = as_Register($dst$$reg);
+    Register rs1 = as_Register($src2$$reg);
+    Register rs2 = as_Register($src1$$reg);
+    switch ($imm$$constant) {
+      case 1: __ sh1add_uw(rd, rs1, rs2); break;
+      case 2: __ sh2add_uw(rd, rs1, rs2); break;
+      case 3: __ sh3add_uw(rd, rs1, rs2); break;
+      default: ShouldNotReachHere();
+    }
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// ============================================================================
+// Zbb Instructions (Basic Bit-Manipulation)
+
+// byte to int (sign-extend 8-bit)
+instruct convB2I_reg_reg_b(iRegINoSp dst, iRegIorL2I src, immI_24 lshift, immI_24 rshift) %{
+  predicate(UseZbb);
+  match(Set dst (RShiftI (LShiftI src lshift) rshift));
+
+  ins_cost(ALU_COST);
+  format %{ "sext.b  $dst, $src\t# b2i, #@convB2I_reg_reg_b" %}
+
+  ins_encode %{
+    __ sext_b(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// int to short (sign-extend 16-bit)
+instruct convI2S_reg_reg_b(iRegINoSp dst, iRegIorL2I src, immI_16 lshift, immI_16 rshift) %{
+  predicate(UseZbb);
+  match(Set dst (RShiftI (LShiftI src lshift) rshift));
+
+  ins_cost(ALU_COST);
+  format %{ "sext.h  $dst, $src\t# i2s, #@convI2S_reg_reg_b" %}
+
+  ins_encode %{
+    __ sext_h(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// short to unsigned int (zero-extend 16-bit)
+instruct convS2UI_reg_reg_b(iRegINoSp dst, iRegIorL2I src, immI_16bits mask) %{
+  predicate(UseZbb);
+  match(Set dst (AndI src mask));
+
+  ins_cost(ALU_COST);
+  format %{ "zext.h  $dst, $src\t# s2ui, #@convS2UI_reg_reg_b" %}
+
+  ins_encode %{
+    __ zext_h(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// And with a low 16-bit mask
+instruct andL_16bits_b(iRegLNoSp dst, iRegL src, immL_16bits mask) %{
+  predicate(UseZbb);
+  match(Set dst (AndL src mask));
+
+  ins_cost(ALU_COST);
+  format %{ "zext.h  $dst, $src\t#@andL_16bits_b" %}
+
+  ins_encode %{
+    __ zext_h(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// BSWAP instructions
+instruct bytes_reverse_int_b(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(UseZbb);
+  match(Set dst (ReverseBytesI src));
+
+  ins_cost(ALU_COST * 2);
+  format %{
+    "rev8  $dst, $src\t#@bytes_reverse_int_b\n\t"
+    "srai  $dst, $dst, 32"
+  %}
+
+  ins_encode %{
+    __ rev8(as_Register($dst$$reg), as_Register($src$$reg));
+    __ srai(as_Register($dst$$reg), as_Register($dst$$reg), 32);
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct bytes_reverse_long_b(iRegLNoSp dst, iRegL src) %{
+  predicate(UseZbb);
+  match(Set dst (ReverseBytesL src));
+
+  ins_cost(ALU_COST);
+  format %{ "rev8  $dst, $src\t#@bytes_reverse_long_b" %}
+
+  ins_encode %{
+    __ rev8(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct bytes_reverse_unsigned_short_b(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(UseZbb);
+  match(Set dst (ReverseBytesUS src));
+
+  ins_cost(ALU_COST * 2);
+  format %{
+    "rev8  $dst, $src\t#@bytes_reverse_unsigned_short_b\n\t"
+    "srli  $dst, $dst, 48"
+  %}
+
+  ins_encode %{
+    __ rev8(as_Register($dst$$reg), as_Register($src$$reg));
+    __ srli(as_Register($dst$$reg), as_Register($dst$$reg), 48);
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct bytes_reverse_short_b(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(UseZbb);
+  match(Set dst (ReverseBytesS src));
+
+  ins_cost(ALU_COST * 2);
+  format %{
+    "rev8  $dst, $src\t#@bytes_reverse_short_b\n\t"
+    "srai  $dst, $dst, 48"
+  %}
+
+  ins_encode %{
+    __ rev8(as_Register($dst$$reg), as_Register($src$$reg));
+    __ srai(as_Register($dst$$reg), as_Register($dst$$reg), 48);
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// Zeros Count instructions
+instruct countLeadingZerosI_b(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(UseZbb);
+  match(Set dst (CountLeadingZerosI src));
+
+  ins_cost(ALU_COST);
+  format %{ "clzw  $dst, $src\t#@countLeadingZerosI_b" %}
+
+  ins_encode %{
+    __ clzw(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct countLeadingZerosL_b(iRegINoSp dst, iRegL src) %{
+  predicate(UseZbb);
+  match(Set dst (CountLeadingZerosL src));
+
+  ins_cost(ALU_COST);
+  format %{ "clz  $dst, $src\t#@countLeadingZerosL_b" %}
+
+  ins_encode %{
+    __ clz(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct countTrailingZerosI_b(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(UseZbb);
+  match(Set dst (CountTrailingZerosI src));
+
+  ins_cost(ALU_COST);
+  format %{ "ctzw  $dst, $src\t#@countTrailingZerosI_b" %}
+
+  ins_encode %{
+    __ ctzw(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct countTrailingZerosL_b(iRegINoSp dst, iRegL src) %{
+  predicate(UseZbb);
+  match(Set dst (CountTrailingZerosL src));
+
+  ins_cost(ALU_COST);
+  format %{ "ctz  $dst, $src\t#@countTrailingZerosL_b" %}
+
+  ins_encode %{
+    __ ctz(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// Population Count instructions
+instruct popCountI_b(iRegINoSp dst, iRegIorL2I src) %{
+  predicate(UsePopCountInstruction);
+  match(Set dst (PopCountI src));
+
+  ins_cost(ALU_COST);
+  format %{ "cpopw  $dst, $src\t#@popCountI_b" %}
+
+  ins_encode %{
+    __ cpopw(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+instruct popCountL_b(iRegINoSp dst, iRegL src) %{
+  predicate(UsePopCountInstruction);
+  match(Set dst (PopCountL src));
+
+  ins_cost(ALU_COST);
+  format %{ "cpop  $dst, $src\t#@popCountL_b" %}
+
+  ins_encode %{
+    __ cpop(as_Register($dst$$reg), as_Register($src$$reg));
+  %}
+
+  ins_pipe(ialu_reg);
+%}
+
+// Max and Min
+instruct minI_reg_reg_b(iRegINoSp dst, iRegI src1, iRegI src2) %{
+  predicate(UseZbb);
+  match(Set dst (MinI src1 src2));
+
+  ins_cost(ALU_COST);
+  format %{ "min  $dst, $src1, $src2\t#@minI_reg_reg_b" %}
+
+  ins_encode %{
+    __ min(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct maxI_reg_reg_b(iRegINoSp dst, iRegI src1, iRegI src2) %{
+  predicate(UseZbb);
+  match(Set dst (MaxI src1 src2));
+
+  ins_cost(ALU_COST);
+  format %{ "max  $dst, $src1, $src2\t#@maxI_reg_reg_b" %}
+
+  ins_encode %{
+    __ max(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct minI_reg_zero_b(iRegINoSp dst, iRegI src1, immI0 zero) %{
+  predicate(UseZbb);
+  match(Set dst (MinI src1 zero));
+  match(Set dst (MinI zero src1));
+
+  ins_cost(ALU_COST);
+  format %{ "min  $dst, $src1, zr\t#@minI_reg_zero_b" %}
+
+  ins_encode %{
+    __ min(as_Register($dst$$reg), as_Register($src1$$reg), zr);
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct maxI_reg_zero_b(iRegINoSp dst, iRegI src1, immI0 zero) %{
+  predicate(UseZbb);
+  match(Set dst (MaxI src1 zero));
+  match(Set dst (MaxI zero src1));
+
+  ins_cost(ALU_COST);
+  format %{ "max  $dst, $src1, zr\t#@maxI_reg_zero_b" %}
+
+  ins_encode %{
+    __ max(as_Register($dst$$reg), as_Register($src1$$reg), zr);
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct minL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2) %{
+  predicate(UseZbb);
+  match(Set dst (MinL src1 src2));
+
+  ins_cost(ALU_COST);
+  format %{ "min  $dst, $src1, $src2\t#@minL_reg_reg_b" %}
+
+  ins_encode %{
+    __ min(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct maxL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2) %{
+  predicate(UseZbb);
+  match(Set dst (MaxL src1 src2));
+
+  ins_cost(ALU_COST);
+  format %{ "max  $dst, $src1, $src2\t#@maxL_reg_reg_b" %}
+
+  ins_encode %{
+    __ max(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// Abs
+instruct absI_reg_b(iRegINoSp dst, iRegI src) %{
+  predicate(UseZbb);
+  match(Set dst (AbsI src));
+
+  ins_cost(ALU_COST * 2);
+  format %{
+    "negw  t0, $src\n\t"
+    "max  $dst, $src, t0\t#@absI_reg_b"
+  %}
+
+  ins_encode %{
+    __ negw(t0, as_Register($src$$reg));
+    __ max(as_Register($dst$$reg), as_Register($src$$reg), t0);
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct absL_reg_b(iRegLNoSp dst, iRegL src) %{
+  predicate(UseZbb);
+  match(Set dst (AbsL src));
+
+  ins_cost(ALU_COST * 2);
+  format %{
+    "neg  t0, $src\n\t"
+    "max  $dst, $src, t0\t#@absL_reg_b"
+  %}
+
+  ins_encode %{
+    __ neg(t0, as_Register($src$$reg));
+    __ max(as_Register($dst$$reg), as_Register($src$$reg), t0);
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// And Not (andn)
+instruct andnI_reg_reg_b(iRegINoSp dst, iRegI src1, iRegI src2, immI_M1 m1) %{
+  predicate(UseZbb);
+  match(Set dst (AndI src1 (XorI src2 m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "andn  $dst, $src1, $src2\t#@andnI_reg_reg_b" %}
+
+  ins_encode %{
+    __ andn(as_Register($dst$$reg),
+            as_Register($src1$$reg),
+            as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct andnL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2, immL_M1 m1) %{
+  predicate(UseZbb);
+  match(Set dst (AndL src1 (XorL src2 m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "andn  $dst, $src1, $src2\t#@andnL_reg_reg_b" %}
+
+  ins_encode %{
+    __ andn(as_Register($dst$$reg),
+            as_Register($src1$$reg),
+            as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// Or Not (orn)
+instruct ornI_reg_reg_b(iRegINoSp dst, iRegI src1, iRegI src2, immI_M1 m1) %{
+  predicate(UseZbb);
+  match(Set dst (OrI src1 (XorI src2 m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "orn  $dst, $src1, $src2\t#@ornI_reg_reg_b" %}
+
+  ins_encode %{
+    __ orn(as_Register($dst$$reg),
+           as_Register($src1$$reg),
+           as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct ornL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2, immL_M1 m1) %{
+  predicate(UseZbb);
+  match(Set dst (OrL src1 (XorL src2 m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "orn  $dst, $src1, $src2\t#@ornL_reg_reg_b" %}
+
+  ins_encode %{
+    __ orn(as_Register($dst$$reg),
+           as_Register($src1$$reg),
+           as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// Xor Not (xnor)
+instruct xnorI_reg_reg_b(iRegINoSp dst, iRegI src1, iRegI src2, immI_M1 m1) %{
+  predicate(UseZbb);
+  match(Set dst (XorI (XorI src1 src2) m1));
+  match(Set dst (XorI src1 (XorI src2 m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "xnor  $dst, $src1, $src2\t#@xnorI_reg_reg_b" %}
+
+  ins_encode %{
+    __ xnor(as_Register($dst$$reg),
+            as_Register($src1$$reg),
+            as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct xnorL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegL src2, immL_M1 m1) %{
+  predicate(UseZbb);
+  match(Set dst (XorL (XorL src1 src2) m1));
+  match(Set dst (XorL src1 (XorL src2 m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "xnor  $dst, $src1, $src2\t#@xnorL_reg_reg_b" %}
+
+  ins_encode %{
+    __ xnor(as_Register($dst$$reg),
+            as_Register($src1$$reg),
+            as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// Rotations (Immediate & Register)
+instruct rorI_node_imm_b(iRegINoSp dst, iRegI src, immI shift) %{
+  predicate(UseZbb);
+  match(Set dst (RotateRight src shift));
+
+  ins_cost(ALU_COST);
+  format %{ "roriw  $dst, $src, ($shift & 0x1f)\t#@rorI_node_imm_b" %}
+
+  ins_encode %{
+    __ roriw(as_Register($dst$$reg), as_Register($src$$reg), $shift$$constant & 0x1f);
+  %}
+
+  ins_pipe(ialu_reg_shift);
+%}
+
+instruct rorL_node_imm_b(iRegLNoSp dst, iRegL src, immI shift) %{
+  predicate(UseZbb);
+  match(Set dst (RotateRight src shift));
+
+  ins_cost(ALU_COST);
+  format %{ "rori  $dst, $src, ($shift & 0x3f)\t#@rorL_node_imm_b" %}
+
+  ins_encode %{
+    __ rori(as_Register($dst$$reg), as_Register($src$$reg), $shift$$constant & 0x3f);
+  %}
+
+  ins_pipe(ialu_reg_shift);
+%}
+
+instruct rorI_node_reg_b(iRegINoSp dst, iRegI src, iRegI shift) %{
+  predicate(UseZbb);
+  match(Set dst (RotateRight src shift));
+
+  ins_cost(ALU_COST);
+  format %{ "rorw  $dst, $src, $shift\t#@rorI_node_reg_b" %}
+
+  ins_encode %{
+    __ rorw(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rorL_node_reg_b(iRegLNoSp dst, iRegL src, iRegI shift) %{
+  predicate(UseZbb);
+  match(Set dst (RotateRight src shift));
+
+  ins_cost(ALU_COST);
+  format %{ "ror  $dst, $src, $shift\t#@rorL_node_reg_b" %}
+
+  ins_encode %{
+    __ ror(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rolI_node_reg_b(iRegINoSp dst, iRegI src, iRegI shift) %{
+  predicate(UseZbb);
+  match(Set dst (RotateLeft src shift));
+
+  ins_cost(ALU_COST);
+  format %{ "rolw  $dst, $src, $shift\t#@rolI_node_reg_b" %}
+
+  ins_encode %{
+    __ rolw(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rolL_node_reg_b(iRegLNoSp dst, iRegL src, iRegI shift) %{
+  predicate(UseZbb);
+  match(Set dst (RotateLeft src shift));
+
+  ins_cost(ALU_COST);
+  format %{ "rol  $dst, $src, $shift\t#@rolL_node_reg_b" %}
+
+  ins_encode %{
+    __ rol(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rorI_imm_b(iRegINoSp dst, iRegI src, immI lshift, immI rshift) %{
+  predicate(UseZbb && (0 == ((n->in(1)->in(2)->get_int() + n->in(2)->in(2)->get_int()) & 31)));
+  match(Set dst (OrI (LShiftI src lshift) (URShiftI src rshift)));
+
+  ins_cost(ALU_COST);
+  format %{ "roriw  $dst, $src, ($rshift & 0x1f)\t#@rorI_imm_b" %}
+
+  ins_encode %{
+    __ roriw(as_Register($dst$$reg), as_Register($src$$reg), $rshift$$constant & 0x1f);
+  %}
+
+  ins_pipe(ialu_reg_shift);
+%}
+
+instruct rorL_imm_b(iRegLNoSp dst, iRegL src, immI lshift, immI rshift) %{
+  predicate(UseZbb && (0 == ((n->in(1)->in(2)->get_int() + n->in(2)->in(2)->get_int()) & 63)));
+  match(Set dst (OrL (LShiftL src lshift) (URShiftL src rshift)));
+
+  ins_cost(ALU_COST);
+  format %{ "rori  $dst, $src, ($rshift & 0x3f)\t#@rorL_imm_b" %}
+
+  ins_encode %{
+    __ rori(as_Register($dst$$reg), as_Register($src$$reg), $rshift$$constant & 0x3f);
+  %}
+
+  ins_pipe(ialu_reg_shift);
+%}
+
+instruct rolI_rReg_Var_C0_b(iRegINoSp dst, iRegI src, iRegI shift, immI0 c0) %{
+  predicate(UseZbb);
+  match(Set dst (OrI (LShiftI src shift) (URShiftI src (SubI c0 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "rolw  $dst, $src, $shift\t#@rolI_rReg_Var_C0_b" %}
+
+  ins_encode %{
+    __ rolw(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rolI_rReg_Var_C32_b(iRegINoSp dst, iRegI src, iRegI shift, immI_32 c32) %{
+  predicate(UseZbb);
+  match(Set dst (OrI (LShiftI src shift) (URShiftI src (SubI c32 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "rolw  $dst, $src, $shift\t#@rolI_rReg_Var_C32_b" %}
+
+  ins_encode %{
+    __ rolw(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rolL_rReg_Var_C0_b(iRegLNoSp dst, iRegL src, iRegI shift, immI0 c0) %{
+  predicate(UseZbb);
+  match(Set dst (OrL (LShiftL src shift) (URShiftL src (SubI c0 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "rol  $dst, $src, $shift\t#@rolL_rReg_Var_C0_b" %}
+
+  ins_encode %{
+    __ rol(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rolL_rReg_Var_C64_b(iRegLNoSp dst, iRegL src, iRegI shift, immI_64 c64) %{
+  predicate(UseZbb);
+  match(Set dst (OrL (LShiftL src shift) (URShiftL src (SubI c64 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "rol  $dst, $src, $shift\t#@rolL_rReg_Var_C64_b" %}
+
+  ins_encode %{
+    __ rol(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rorI_rReg_Var_C0_b(iRegINoSp dst, iRegI src, iRegI shift, immI0 c0) %{
+  predicate(UseZbb);
+  match(Set dst (OrI (URShiftI src shift) (LShiftI src (SubI c0 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "rorw  $dst, $src, $shift\t#@rorI_rReg_Var_C0_b" %}
+
+  ins_encode %{
+    __ rorw(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rorI_rReg_Var_C32_b(iRegINoSp dst, iRegI src, iRegI shift, immI_32 c32) %{
+  predicate(UseZbb);
+  match(Set dst (OrI (URShiftI src shift) (LShiftI src (SubI c32 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "rorw  $dst, $src, $shift\t#@rorI_rReg_Var_C32_b" %}
+
+  ins_encode %{
+    __ rorw(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rorL_rReg_Var_C0_b(iRegLNoSp dst, iRegL src, iRegI shift, immI0 c0) %{
+  predicate(UseZbb);
+  match(Set dst (OrL (URShiftL src shift) (LShiftL src (SubI c0 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "ror  $dst, $src, $shift\t#@rorL_rReg_Var_C0_b" %}
+
+  ins_encode %{
+    __ ror(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct rorL_rReg_Var_C64_b(iRegLNoSp dst, iRegL src, iRegI shift, immI_64 c64) %{
+  predicate(UseZbb);
+  match(Set dst (OrL (URShiftL src shift) (LShiftL src (SubI c64 shift))));
+
+  ins_cost(ALU_COST);
+  format %{ "ror  $dst, $src, $shift\t#@rorL_rReg_Var_C64_b" %}
+
+  ins_encode %{
+    __ ror(as_Register($dst$$reg), as_Register($src$$reg), as_Register($shift$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+// ============================================================================
+// Zbs Instructions (Single-Bit Manipulation)
+
+// Single-bit Set (bset / bseti)
+instruct bsetL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegIorL2I src2, immL_1 one) %{
+  predicate(UseZbs);
+  match(Set dst (OrL src1 (LShiftL one src2)));
+
+  ins_cost(ALU_COST);
+  format %{ "bset  $dst, $src1, $src2\t#@bsetL_reg_reg_b" %}
+
+  ins_encode %{
+    __ bset(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct bsetI_reg_imm_b(iRegINoSp dst, iRegI src1, immI_single_bitmask mask) %{
+  predicate(UseZbs);
+  match(Set dst (OrI src1 mask));
+
+  ins_cost(ALU_COST);
+  format %{ "bseti  $dst, $src1, log2($mask)\t#@bsetI_reg_imm_b" %}
+
+  ins_encode %{
+    __ bseti(as_Register($dst$$reg), as_Register($src1$$reg), exact_log2((intptr_t)$mask$$constant));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+instruct bsetL_reg_imm_b(iRegLNoSp dst, iRegL src1, immL_single_bitmask mask) %{
+  predicate(UseZbs);
+  match(Set dst (OrL src1 mask));
+
+  ins_cost(ALU_COST);
+  format %{ "bseti  $dst, $src1, log2($mask)\t#@bsetL_reg_imm_b" %}
+
+  ins_encode %{
+    __ bseti(as_Register($dst$$reg), as_Register($src1$$reg), exact_log2_long($mask$$constant));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+// Single-bit Clear (bclr / bclri)
+instruct bclrL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegIorL2I src2, immL_1 one, immL_M1 m1) %{
+  predicate(UseZbs);
+  match(Set dst (AndL src1 (XorL (LShiftL one src2) m1)));
+
+  ins_cost(ALU_COST);
+  format %{ "bclr  $dst, $src1, $src2\t#@bclrL_reg_reg_b" %}
+
+  ins_encode %{
+    __ bclr(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct bclrI_reg_imm_b(iRegINoSp dst, iRegI src1, immI_clear_bitmask mask) %{
+  predicate(UseZbs);
+  match(Set dst (AndI src1 mask));
+
+  ins_cost(ALU_COST);
+  format %{ "bclri  $dst, $src1, log2(~$mask)\t#@bclrI_reg_imm_b" %}
+
+  ins_encode %{
+    __ bclri(as_Register($dst$$reg), as_Register($src1$$reg), exact_log2((intptr_t)(~$mask$$constant)));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+instruct bclrL_reg_imm_b(iRegLNoSp dst, iRegL src1, immL_clear_bitmask mask) %{
+  predicate(UseZbs);
+  match(Set dst (AndL src1 mask));
+
+  ins_cost(ALU_COST);
+  format %{ "bclri  $dst, $src1, log2(~$mask)\t#@bclrL_reg_imm_b" %}
+
+  ins_encode %{
+    __ bclri(as_Register($dst$$reg), as_Register($src1$$reg), exact_log2_long(~$mask$$constant));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+// Single-bit Invert (binv / binvi)
+instruct binvL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegIorL2I src2, immL_1 one) %{
+  predicate(UseZbs);
+  match(Set dst (XorL src1 (LShiftL one src2)));
+
+  ins_cost(ALU_COST);
+  format %{ "binv  $dst, $src1, $src2\t#@binvL_reg_reg_b" %}
+
+  ins_encode %{
+    __ binv(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct binvI_reg_imm_b(iRegINoSp dst, iRegI src1, immI_single_bitmask mask) %{
+  predicate(UseZbs);
+  match(Set dst (XorI src1 mask));
+
+  ins_cost(ALU_COST);
+  format %{ "binvi  $dst, $src1, log2($mask)\t#@binvI_reg_imm_b" %}
+
+  ins_encode %{
+    __ binvi(as_Register($dst$$reg), as_Register($src1$$reg), exact_log2((intptr_t)$mask$$constant));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+instruct binvL_reg_imm_b(iRegLNoSp dst, iRegL src1, immL_single_bitmask mask) %{
+  predicate(UseZbs);
+  match(Set dst (XorL src1 mask));
+
+  ins_cost(ALU_COST);
+  format %{ "binvi  $dst, $src1, log2($mask)\t#@binvL_reg_imm_b" %}
+
+  ins_encode %{
+    __ binvi(as_Register($dst$$reg), as_Register($src1$$reg), exact_log2_long($mask$$constant));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+// Single-bit Extract (bext / bexti)
+instruct bextL_reg_reg_b(iRegLNoSp dst, iRegL src1, iRegIorL2I src2, immL_1 one) %{
+  predicate(UseZbs);
+  match(Set dst (AndL (URShiftL src1 src2) one));
+  match(Set dst (AndL (RShiftL src1 src2) one));
+
+  ins_cost(ALU_COST);
+  format %{ "bext  $dst, $src1, $src2\t#@bextL_reg_reg_b" %}
+
+  ins_encode %{
+    __ bext(as_Register($dst$$reg), as_Register($src1$$reg), as_Register($src2$$reg));
+  %}
+
+  ins_pipe(ialu_reg_reg);
+%}
+
+instruct bextI_reg_imm_b(iRegINoSp dst, iRegIorL2I src1, uimmI5 shift, immI_1 one) %{
+  predicate(UseZbs);
+  match(Set dst (AndI (URShiftI src1 shift) one));
+  match(Set dst (AndI (RShiftI src1 shift) one));
+
+  ins_cost(ALU_COST);
+  format %{ "bexti  $dst, $src1, $shift\t#@bextI_reg_imm_b" %}
+
+  ins_encode %{
+    __ bexti(as_Register($dst$$reg), as_Register($src1$$reg), $shift$$constant & 0x1f);
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+instruct bextL_reg_imm_b(iRegLNoSp dst, iRegL src1, uimmI6 shift, immL_1 one) %{
+  predicate(UseZbs);
+  match(Set dst (AndL (URShiftL src1 shift) one));
+  match(Set dst (AndL (RShiftL src1 shift) one));
+
+  ins_cost(ALU_COST);
+  format %{ "bexti  $dst, $src1, $shift\t#@bextL_reg_imm_b" %}
+
+  ins_encode %{
+    __ bexti(as_Register($dst$$reg), as_Register($src1$$reg), $shift$$constant & 0x3f);
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}
+
+instruct convI2Bool_andI_reg_immIpowerOf2_b(iRegINoSp dst, iRegIorL2I src, immIpowerOf2 mask) %{
+  predicate(UseZbs);
+  match(Set dst (Conv2B (AndI src mask)));
+
+  ins_cost(ALU_COST);
+  format %{ "bexti  $dst, $src, log2($mask)\t#@convI2Bool_andI_reg_immIpowerOf2_b" %}
+
+  ins_encode %{
+    __ bexti(as_Register($dst$$reg), as_Register($src$$reg), exact_log2((intptr_t)(juint)($mask$$constant)));
+  %}
+
+  ins_pipe(ialu_reg_imm);
+%}

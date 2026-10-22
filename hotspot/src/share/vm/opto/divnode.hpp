@@ -90,6 +90,32 @@ public:
   virtual uint ideal_reg() const { return Op_RegD; }
 };
 
+//------------------------------UDivINode---------------------------------------
+// Unsigned integer division
+class UDivINode : public Node {
+public:
+  UDivINode( Node *c, Node *dividend, Node *divisor ) : Node(c, dividend, divisor ) {}
+  virtual int Opcode() const;
+  virtual Node *Identity( PhaseTransform *phase );
+  virtual const Type *Value( PhaseTransform *phase ) const;
+  virtual Node *Ideal(PhaseGVN *phase, bool can_reshape);
+  virtual const Type *bottom_type() const { return TypeInt::INT; }
+  virtual uint ideal_reg() const { return Op_RegI; }
+};
+
+//------------------------------UDivLNode---------------------------------------
+// Unsigned long division
+class UDivLNode : public Node {
+public:
+  UDivLNode( Node *c, Node *dividend, Node *divisor ) : Node(c, dividend, divisor ) {}
+  virtual int Opcode() const;
+  virtual Node *Identity( PhaseTransform *phase );
+  virtual const Type *Value( PhaseTransform *phase ) const;
+  virtual Node *Ideal(PhaseGVN *phase, bool can_reshape);
+  virtual const Type *bottom_type() const { return TypeLong::LONG; }
+  virtual uint ideal_reg() const { return Op_RegL; }
+};
+
 //------------------------------ModINode---------------------------------------
 // Integer modulus
 class ModINode : public Node {
@@ -134,6 +160,30 @@ public:
   virtual const Type *Value( PhaseTransform *phase ) const;
   virtual const Type *bottom_type() const { return Type::DOUBLE; }
   virtual uint ideal_reg() const { return Op_RegD; }
+};
+
+//------------------------------UModINode---------------------------------------
+// Unsigned integer modulus
+class UModINode : public Node {
+public:
+  UModINode( Node *c, Node *in1, Node *in2 ) : Node(c,in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type *Value( PhaseTransform *phase ) const;
+  virtual Node *Ideal(PhaseGVN *phase, bool can_reshape);
+  virtual const Type *bottom_type() const { return TypeInt::INT; }
+  virtual uint ideal_reg() const { return Op_RegI; }
+};
+
+//------------------------------UModLNode---------------------------------------
+// Unsigned long modulus
+class UModLNode : public Node {
+public:
+  UModLNode( Node *c, Node *in1, Node *in2 ) : Node(c,in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type *Value( PhaseTransform *phase ) const;
+  virtual Node *Ideal(PhaseGVN *phase, bool can_reshape);
+  virtual const Type *bottom_type() const { return TypeLong::LONG; }
+  virtual uint ideal_reg() const { return Op_RegL; }
 };
 
 //------------------------------DivModNode---------------------------------------
@@ -182,6 +232,34 @@ public:
 
   // Make a divmod and associated projections from a div or mod.
   static DivModLNode* make(Compile* C, Node* div_or_mod);
+};
+
+//------------------------------UDivModINode---------------------------------------
+// Unsignodge integer division with remainder result.
+class UDivModINode : public DivModINode {
+public:
+  UDivModINode( Node *c, Node *dividend, Node *divisor ) : DivModINode(c, dividend, divisor) {}
+  virtual int Opcode() const;
+
+  // Make a divmod and associated projections from a div or mod.
+  static UDivModINode* make(Compile* C, Node* div_or_mod);
+  static UDivModINode* make(Node* div_or_mod) {
+    return make(Compile::current(), div_or_mod);
+  }
+};
+
+//------------------------------UDivModLNode---------------------------------------
+// Unsigned long division with remainder result.
+class UDivModLNode : public DivModLNode {
+public:
+  UDivModLNode( Node *c, Node *dividend, Node *divisor ) : DivModLNode(c, dividend, divisor) {}
+  virtual int Opcode() const;
+
+  // Make a divmod and associated projections from a div or mod.
+  static UDivModLNode* make(Compile* C, Node* div_or_mod);
+  static UDivModLNode* make(Node* div_or_mod) {
+    return make(Compile::current(), div_or_mod);
+  }
 };
 
 #endif // SHARE_VM_OPTO_DIVNODE_HPP

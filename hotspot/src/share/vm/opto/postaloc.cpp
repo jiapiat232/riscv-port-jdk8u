@@ -542,32 +542,26 @@ void PhaseChaitin::post_allocate_copy_removal() {
 
     // Extract Node_List mappings.  If 'freed' is non-zero, we just popped
     // 'freed's blocks off the list
-    Node_List &regnd = *(free_list.is_empty() ? new Node_List() : free_list.pop());
-    Node_List &value = *(free_list.is_empty() ? new Node_List() : free_list.pop());
+    Node_List &regnd = *(free_list.is_empty() ? new Node_List(_max_reg) : free_list.pop());
+    Node_List &value = *(free_list.is_empty() ? new Node_List(_max_reg) : free_list.pop());
     assert( !freed || blk2value[freed->_pre_order] == &value, "" );
-    value.map(_max_reg,NULL);
-    regnd.map(_max_reg,NULL);
     // Set mappings as OUR mappings
     blk2value[block->_pre_order] = &value;
     blk2regnd[block->_pre_order] = &regnd;
 
     // Initialize value & regnd for this block
     if (missing_some_inputs) {
-      // Some predecessor has not yet been visited; zap map to empty
-      for (uint k = 0; k < (uint)_max_reg; k++) {
-        value.map(k,NULL);
-        regnd.map(k,NULL);
+      // Some predecessor has not yet been visited; zap map to empty if necessary
+      if (freed) {
+        value.clear();
+        regnd.clear();
       }
     } else {
       if( !freed ) {            // Didn't get a freebie prior block
         // Must clone some data
         freed = _cfg.get_block_for_node(block->pred(1));
-        Node_List &f_value = *blk2value[freed->_pre_order];
-        Node_List &f_regnd = *blk2regnd[freed->_pre_order];
-        for( uint k = 0; k < (uint)_max_reg; k++ ) {
-          value.map(k,f_value[k]);
-          regnd.map(k,f_regnd[k]);
-        }
+        value.copy(*blk2value[freed->_pre_order]);
+        regnd.copy(*blk2regnd[freed->_pre_order]);
       }
       // Merge all inputs together, setting to NULL any conflicts.
       for (j = 1; j < block->num_preds(); j++) {

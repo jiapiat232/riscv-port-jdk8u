@@ -655,14 +655,16 @@
   do_class(java_lang_Math,                "java/lang/Math")                                                             \
   do_class(java_lang_StrictMath,          "java/lang/StrictMath")                                                       \
   do_signature(double2_double_signature,  "(DD)D")                                                                      \
+  do_signature(float2_float_signature,    "(FF)F")                                                                      \
   do_signature(int2_int_signature,        "(II)I")                                                                      \
-  do_signature(long2_long_signature,      "(JJ)J")                                                                         \
+  do_signature(long2_long_signature,      "(JJ)J")                                                                      \
                                                                                                                         \
   /* here are the math names, all together: */                                                                          \
   do_name(abs_name,"abs")       do_name(sin_name,"sin")         do_name(cos_name,"cos")                                 \
   do_name(tan_name,"tan")       do_name(atan2_name,"atan2")     do_name(sqrt_name,"sqrt")                               \
   do_name(log_name,"log")       do_name(log10_name,"log10")     do_name(pow_name,"pow")                                 \
   do_name(exp_name,"exp")       do_name(min_name,"min")         do_name(max_name,"max")                                 \
+  do_name(copySign_name,"copySign")                                                                                     \
                                                                                                                         \
   do_name(addExact_name,"addExact")                                                                                     \
   do_name(decrementExact_name,"decrementExact")                                                                         \
@@ -683,6 +685,20 @@
   do_intrinsic(_dexp,                     java_lang_Math,         exp_name,   double_double_signature,           F_S)   \
   do_intrinsic(_min,                      java_lang_Math,         min_name,   int2_int_signature,                F_S)   \
   do_intrinsic(_max,                      java_lang_Math,         max_name,   int2_int_signature,                F_S)   \
+  do_intrinsic(_maxL,                     java_lang_Math,         max_name,   long2_long_signature,              F_S)   \
+  do_intrinsic(_minL,                     java_lang_Math,         min_name,   long2_long_signature,              F_S)   \
+  do_intrinsic(_maxF,                     java_lang_Math,         max_name,   float2_float_signature,            F_S)   \
+  do_intrinsic(_minF,                     java_lang_Math,         min_name,   float2_float_signature,            F_S)   \
+  do_intrinsic(_maxD,                     java_lang_Math,         max_name,   double2_double_signature,          F_S)   \
+  do_intrinsic(_minD,                     java_lang_Math,         min_name,   double2_double_signature,          F_S)   \
+  do_intrinsic(_dcopySign,                java_lang_Math,         copySign_name, double2_double_signature,       F_S)   \
+  do_intrinsic(_fcopySign,                java_lang_Math,         copySign_name, float2_float_signature,         F_S)   \
+  do_intrinsic(_min_strict,               java_lang_StrictMath,   min_name,   int2_int_signature,                F_S)   \
+  do_intrinsic(_max_strict,               java_lang_StrictMath,   max_name,   int2_int_signature,                F_S)   \
+  do_intrinsic(_minF_strict,              java_lang_StrictMath,   min_name,   float2_float_signature,            F_S)   \
+  do_intrinsic(_maxF_strict,              java_lang_StrictMath,   max_name,   float2_float_signature,            F_S)   \
+  do_intrinsic(_minD_strict,              java_lang_StrictMath,   min_name,   double2_double_signature,          F_S)   \
+  do_intrinsic(_maxD_strict,              java_lang_StrictMath,   max_name,   double2_double_signature,          F_S)   \
   do_intrinsic(_addExactI,                java_lang_Math,         addExact_name, int2_int_signature,             F_S)   \
   do_intrinsic(_addExactL,                java_lang_Math,         addExact_name, long2_long_signature,           F_S)   \
   do_intrinsic(_decrementExactI,          java_lang_Math,         decrementExact_name, int_int_signature,        F_S)   \
@@ -726,6 +742,13 @@
     /*  (symbol reverseBytes_name defined above) */                                                                     \
   do_intrinsic(_reverseBytes_s,           java_lang_Short,        reverseBytes_name,        short_short_signature, F_S) \
     /*  (symbol reverseBytes_name defined above) */                                                                     \
+                                                                                                                        \
+  do_intrinsic(_divideUnsigned_i,         java_lang_Integer,      divideUnsigned_name,      int2_int_signature,  F_S)   \
+   do_name(     divideUnsigned_name,                              "divideUnsigned")                                     \
+  do_intrinsic(_remainderUnsigned_i,      java_lang_Integer,      remainderUnsigned_name,   int2_int_signature,  F_S)   \
+   do_name(     remainderUnsigned_name,                           "remainderUnsigned")                                  \
+  do_intrinsic(_divideUnsigned_l,         java_lang_Long,         divideUnsigned_name,      long2_long_signature, F_S)  \
+  do_intrinsic(_remainderUnsigned_l,      java_lang_Long,         remainderUnsigned_name,   long2_long_signature, F_S)  \
                                                                                                                         \
   do_intrinsic(_identityHashCode,         java_lang_System,       identityHashCode_name, object_int_signature,   F_S)   \
    do_name(     identityHashCode_name,                           "identityHashCode")                                    \

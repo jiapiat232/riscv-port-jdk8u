@@ -79,7 +79,15 @@ define_pd_global(intx, InlineSmallCode,          1000);
           "Use memory barriers to implement volatile accesses")            \
   product(bool, UseRVC, false,                                             \
           "Use RVC instructions")                                          \
-  product(bool, UseConservativeFence, true,                                \
+  product(bool, UseZba, false,                                             \
+          "Use Zba instructions")                                          \
+  product(bool, UseZbb, false,                                             \
+          "Use Zbb instructions")                                          \
+  product(bool, UseZbs, false,                                             \
+          "Use Zbs instructions")                                          \
+  product(bool, UseZicond, false,                                          \
+          "Use Zicond instructions")                                       \
+  product(bool, UseConservativeFence, false,                               \
           "Extend i for r and o for w in the pred/succ flags of fence;"    \
           "Extend fence.i with fence.i + fence.")                          \
   product(bool, AvoidUnalignedAccesses, false,                             \

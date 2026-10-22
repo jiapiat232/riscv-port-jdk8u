@@ -56,10 +56,13 @@
 #include "runtime/timer.hpp"
 #include "utilities/events.hpp"
 #include "utilities/vmError.hpp"
+#include "vm_version_riscv.hpp"
 
 // put OS-includes here
 # include <sys/types.h>
 # include <sys/mman.h>
+# include <sys/auxv.h>
+# include <sys/syscall.h>
 # include <pthread.h>
 # include <signal.h>
 # include <errno.h>
@@ -585,3 +588,138 @@ extern "C" {
     memmove(to, from, count * 8);
   }
 };
+
+#ifndef NR_arch_specific_syscall
+#define NR_arch_specific_syscall 244
+#endif
+
+#ifndef NR_riscv_hwprobe
+#define NR_riscv_hwprobe (NR_arch_specific_syscall + 14)
+#endif
+
+struct riscv_hwprobe_t {
+  int64_t key;
+  uint64_t value;
+};
+
+#ifndef RISCV_HWPROBE_KEY_MVENDORID
+#define RISCV_HWPROBE_KEY_MVENDORID              0
+#define RISCV_HWPROBE_KEY_MARCHID                1
+#define RISCV_HWPROBE_KEY_MIMPID                 2
+#define RISCV_HWPROBE_KEY_BASE_BEHAVIOR          3
+#define   RISCV_HWPROBE_BASE_BEHAVIOR_IMA        (1ULL << 0)
+#define RISCV_HWPROBE_KEY_IMA_EXT_0              4
+#define   RISCV_HWPROBE_IMA_FD                   (1ULL << 0)
+#define   RISCV_HWPROBE_IMA_C                    (1ULL << 1)
+#define   RISCV_HWPROBE_IMA_V                    (1ULL << 2)
+#define   RISCV_HWPROBE_EXT_ZBA                  (1ULL << 3)
+#define   RISCV_HWPROBE_EXT_ZBB                  (1ULL << 4)
+#define   RISCV_HWPROBE_EXT_ZBS                  (1ULL << 5)
+#define   RISCV_HWPROBE_EXT_ZICOND               (1ULL << 35)
+#define RISCV_HWPROBE_KEY_CPUPERF_0              5
+#define   RISCV_HWPROBE_MISALIGNED_UNKNOWN       (0ULL << 0)
+#define   RISCV_HWPROBE_MISALIGNED_EMULATED      (1ULL << 0)
+#define   RISCV_HWPROBE_MISALIGNED_SLOW          (2ULL << 0)
+#define   RISCV_HWPROBE_MISALIGNED_FAST          (3ULL << 0)
+#define   RISCV_HWPROBE_MISALIGNED_UNSUPPORTED   (4ULL << 0)
+#define   RISCV_HWPROBE_MISALIGNED_MASK          (7ULL << 0)
+#endif
+
+#ifndef RISCV_HWPROBE_KEY_MISALIGNED_SCALAR_PERF
+#define RISCV_HWPROBE_KEY_MISALIGNED_SCALAR_PERF 9
+#define   RISCV_HWPROBE_MISALIGNED_SCALAR_FAST   3
+#endif
+
+#ifndef RISCV_HWPROBE_KEY_MISALIGNED_VECTOR_PERF
+#define RISCV_HWPROBE_KEY_MISALIGNED_VECTOR_PERF 10
+#define   RISCV_HWPROBE_MISALIGNED_VECTOR_FAST   3
+#endif
+
+bool VM_Version::riscv_hwprobe() {
+  struct riscv_hwprobe_t query[] = {
+    {RISCV_HWPROBE_KEY_BASE_BEHAVIOR, 0},
+    {RISCV_HWPROBE_KEY_IMA_EXT_0, 0},
+    {RISCV_HWPROBE_KEY_CPUPERF_0, 0},
+    {RISCV_HWPROBE_KEY_MISALIGNED_SCALAR_PERF, 0},
+    {RISCV_HWPROBE_KEY_MISALIGNED_VECTOR_PERF, 0}
+  };
+
+  long ret = syscall(NR_riscv_hwprobe, &query[0], sizeof(query) / sizeof(query[0]), 0, NULL, 0);
+  if (ret != 0) {
+    return false;
+  }
+
+  if (query[0].key != -1 && (query[0].value & RISCV_HWPROBE_BASE_BEHAVIOR_IMA) != 0) {
+    _cpuFeatures |= (CPU_RV64I | CPU_RV64M | CPU_RV64A);
+  }
+
+  if (query[1].key != -1) {
+    uint64_t ext = query[1].value;
+    if (ext & RISCV_HWPROBE_IMA_FD) {
+      _cpuFeatures |= (CPU_RV64F | CPU_RV64D);
+    }
+    if (ext & RISCV_HWPROBE_IMA_C) {
+      _cpuFeatures |= CPU_RV64C;
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZBA) {
+      _cpuFeatures |= CPU_ZBA;
+      if (FLAG_IS_DEFAULT(UseZba)) {
+        FLAG_SET_DEFAULT(UseZba, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZBB) {
+      _cpuFeatures |= CPU_ZBB;
+      if (FLAG_IS_DEFAULT(UseZbb)) {
+        FLAG_SET_DEFAULT(UseZbb, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZBS) {
+      _cpuFeatures |= CPU_ZBS;
+      if (FLAG_IS_DEFAULT(UseZbs)) {
+        FLAG_SET_DEFAULT(UseZbs, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZICOND) {
+      _cpuFeatures |= CPU_ZICOND;
+      if (FLAG_IS_DEFAULT(UseZicond)) {
+        FLAG_SET_DEFAULT(UseZicond, true);
+      }
+    }
+  }
+
+  bool scalar_perf_known = false;
+  bool scalar_unaligned_fast = false;
+  if (query[3].key != -1 && query[3].value != 0) {
+    scalar_perf_known = true;
+    scalar_unaligned_fast = (query[3].value == RISCV_HWPROBE_MISALIGNED_SCALAR_FAST);
+  } else if (query[2].key != -1 && (query[2].value & RISCV_HWPROBE_MISALIGNED_MASK) != RISCV_HWPROBE_MISALIGNED_UNKNOWN) {
+    scalar_perf_known = true;
+    scalar_unaligned_fast = ((query[2].value & RISCV_HWPROBE_MISALIGNED_MASK) == RISCV_HWPROBE_MISALIGNED_FAST);
+  }
+
+  if (scalar_perf_known && FLAG_IS_DEFAULT(AvoidUnalignedAccesses)) {
+    FLAG_SET_DEFAULT(AvoidUnalignedAccesses, !scalar_unaligned_fast);
+  }
+
+  if (query[4].key != -1 && query[4].value != 0 && FLAG_IS_DEFAULT(AlignVector)) {
+    bool vector_unaligned_fast = (query[4].value == RISCV_HWPROBE_MISALIGNED_VECTOR_FAST);
+    FLAG_SET_DEFAULT(AlignVector, !vector_unaligned_fast);
+  }
+
+  return true;
+}
+
+void VM_Version::os_aux_features() {
+#ifdef AT_HWCAP
+  unsigned long hwcap = getauxval(AT_HWCAP);
+  if (hwcap != 0) {
+    if (hwcap & (1UL << ('I' - 'A'))) _cpuFeatures |= CPU_RV64I;
+    if (hwcap & (1UL << ('M' - 'A'))) _cpuFeatures |= CPU_RV64M;
+    if (hwcap & (1UL << ('A' - 'A'))) _cpuFeatures |= CPU_RV64A;
+    if (hwcap & (1UL << ('F' - 'A'))) _cpuFeatures |= CPU_RV64F;
+    if (hwcap & (1UL << ('D' - 'A'))) _cpuFeatures |= CPU_RV64D;
+    if (hwcap & (1UL << ('C' - 'A'))) _cpuFeatures |= CPU_RV64C;
+  }
+#endif
+  riscv_hwprobe();
+}

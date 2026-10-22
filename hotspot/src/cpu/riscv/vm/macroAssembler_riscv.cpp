@@ -48,6 +48,12 @@
 #include "opto/subnode.hpp"
 #endif
 
+#ifdef PRODUCT
+#define BLOCK_COMMENT(str) /* nothing */
+#else
+#define BLOCK_COMMENT(str) block_comment(str)
+#endif
+
 // -------------------------------------------------------------
 // 64-bit Pointer and Constant Loading (movptr vs li)
 // -------------------------------------------------------------
@@ -715,8 +721,9 @@ address MacroAssembler::ic_call(address entry, jint method_index) {
 
 // Emit a trampoline stub for a call to dest at insts_call_instruction_offset.
 address MacroAssembler::emit_trampoline_stub(int insts_call_instruction_offset, address dest) {
-  // Start the stub
-  address stub = start_a_stub(NativeCallTrampolineStub::instruction_size);
+  // Start the stub: reserve space for alignment nop (4B) + trampoline stub (20B) = 24B
+  address stub = start_a_stub(NativeInstruction::instruction_size +
+                              NativeCallTrampolineStub::instruction_size);
   if (stub == NULL) {
     return NULL;  // CodeBuffer::expand failed
   }
@@ -724,7 +731,8 @@ address MacroAssembler::emit_trampoline_stub(int insts_call_instruction_offset, 
   // Create a trampoline stub relocation which relates this trampoline stub
   // with the call instruction at insts_call_instruction_offset in the
   // instructions code-section.
-  align(wordSize);
+  // Make sure the 64-bit destination address is 8-byte aligned after 3 instructions (12 bytes).
+  align(wordSize, NativeCallTrampolineStub::data_offset);
   relocate(trampoline_stub_Relocation::spec(code()->insts()->start() +
                                             insts_call_instruction_offset));
   const int stub_start_offset = offset();
@@ -733,18 +741,23 @@ address MacroAssembler::emit_trampoline_stub(int insts_call_instruction_offset, 
   //   0: auipc t0, 0
   //   4: ld    t0, 12(t0)
   //   8: jr    t0
-  //  12: .dword dest
+  //  12: .dword dest (guaranteed 8-byte aligned in CodeBuffer)
   Label target_addr;
   ld(t0, target_addr);
   jr(t0);
-  assert((offset() - stub_start_offset) % wordSize == 4, "must be 4-byte offset before target_addr");
   bind(target_addr);
+  assert(offset() - stub_start_offset == NativeCallTrampolineStub::data_offset,
+         "should be at data_offset");
+  assert(offset() % wordSize == 0, "target_addr must be 8-byte aligned");
   emit_int64((int64_t)dest);
 
   assert(offset() - stub_start_offset == NativeCallTrampolineStub::instruction_size,
          "stub_size should be NativeCallTrampolineStub::instruction_size");
+  const address stub_start_addr = addr_at(stub_start_offset);
+  assert(is_NativeCallTrampolineStub_at(stub_start_addr), "doesn't look like a trampoline");
+
   end_a_stub();
-  return stub;
+  return stub_start_addr;
 }
 
 void MacroAssembler::emit_static_call_stub() {
@@ -1180,7 +1193,7 @@ void MacroAssembler::load_byte_map_base(Register dst) {
   assert(bs->is_a(BarrierSet::CardTableModRef), "wrong barrier set kind");
   CardTableModRefBS* ct = (CardTableModRefBS*)bs;
   assert(sizeof(*ct->byte_map_base) == sizeof(jbyte), "adjust this code");
-  movptr(dst, (intptr_t)ct->byte_map_base);
+  li(dst, (intptr_t)ct->byte_map_base);
 }
 
 void MacroAssembler::test_bit(Register Rd, Register Rs, uint32_t bit_pos) {
@@ -1196,12 +1209,12 @@ void MacroAssembler::test_bit(Register Rd, Register Rs, uint32_t bit_pos) {
 
 void MacroAssembler::safepoint_poll(Register tmp) {
   address poll_address = os::get_polling_page();
-  movptr(tmp, (intptr_t)poll_address);
+  li(tmp, (intptr_t)poll_address);
   lwu(zr, Address(tmp, 0));
 }
 
 void MacroAssembler::get_polling_page(Register dest, address page, relocInfo::relocType rtype) {
-  movptr(dest, (intptr_t)page);
+  li(dest, (intptr_t)page);
 }
 
 address MacroAssembler::read_polling_page(Register r, address page, relocInfo::relocType rtype) {
@@ -1245,10 +1258,21 @@ Address MacroAssembler::form_address(Register Rd, Register base, long byte_offse
 
 void MacroAssembler::membar(uint32_t order_constraint) {
   if (order_constraint == 0) return;
-  uint32_t predecessor = 0;
-  uint32_t successor = 0;
-  membar_mask_to_pred_succ(order_constraint, predecessor, successor);
-  fence(predecessor, successor);
+  address prev = pc() - NativeInstruction::instruction_size;
+  address last = code()->last_insn();
+  if (last != NULL && prev == last) {
+    NativeMembar *bar = NativeMembar_at(prev);
+    // We are merging two memory barrier instructions. On RISC-V we
+    // can do this simply by ORing them together.
+    bar->set_kind(bar->get_kind() | order_constraint);
+    BLOCK_COMMENT("merged membar");
+  } else {
+    code()->set_last_insn(pc());
+    uint32_t predecessor = 0;
+    uint32_t successor = 0;
+    membar_mask_to_pred_succ(order_constraint, predecessor, successor);
+    fence(predecessor, successor);
+  }
 }
 
 void MacroAssembler::zext(Register dst, Register src, int bits) {
@@ -1323,21 +1347,19 @@ void MacroAssembler::encode_heap_oop(Register d, Register s) {
 
 void MacroAssembler::decode_heap_oop(Register d, Register s) {
   if (Universe::narrow_oop_base() == NULL) {
-    if (Universe::narrow_oop_shift() != 0) {
-      assert(LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
-      slli(d, s, LogMinObjAlignmentInBytes);
-    } else {
-      if (d != s) mv(d, s);
+    if (Universe::narrow_oop_shift() != 0 || d != s) {
+      assert(Universe::narrow_oop_shift() == 0 || LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
+      slli(d, s, Universe::narrow_oop_shift());
     }
   } else {
     Label done;
     if (d != s) mv(d, s);
-    beqz(d, done);
+    beqz(s, done);
     if (Universe::narrow_oop_shift() != 0) {
       assert(LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
-      shift_left_add(d, d, xheapbase, LogMinObjAlignmentInBytes);
+      shadd(d, s, xheapbase, d, LogMinObjAlignmentInBytes);
     } else {
-      add(d, d, xheapbase);
+      add(d, xheapbase, s);
     }
     bind(done);
   }
@@ -1346,12 +1368,17 @@ void MacroAssembler::decode_heap_oop(Register d, Register s) {
 void MacroAssembler::encode_heap_oop_not_null(Register d, Register s) {
   if (Universe::narrow_oop_base() != NULL) {
     sub(d, s, xheapbase);
+    if (Universe::narrow_oop_shift() != 0) {
+      assert(LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
+      srli(d, d, LogMinObjAlignmentInBytes);
+    }
   } else {
-    if (d != s) mv(d, s);
-  }
-  if (Universe::narrow_oop_shift() != 0) {
-    assert(LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
-    srli(d, d, LogMinObjAlignmentInBytes);
+    if (Universe::narrow_oop_shift() != 0) {
+      assert(LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
+      srli(d, s, LogMinObjAlignmentInBytes);
+    } else {
+      if (d != s) mv(d, s);
+    }
   }
 }
 
@@ -3081,15 +3108,31 @@ void MacroAssembler::revb_w(Register Rd, Register Rs, Register tmp1, Register tm
 
 const int MacroAssembler::zero_words_block_size = 8;
 
+// zero_words() is used by C2 ClearArray patterns.
+// It is generated as small as possible, clearing small words inline with a
+// couple of instructions or calling the zero_blocks stub to clear large words.
+//
+// ptr (x28): absorbs base + offset, pointer to start of zeroing, 8 bytes aligned.
+// cnt (x29): count of words strictly not less than zero_words_block_size.
+//
+// Return NULL when failed to generate stub without enough space of CodeCache.
 address MacroAssembler::zero_words(Register ptr, Register cnt) {
   assert(is_power_of_2(zero_words_block_size), "adjust this");
   assert(ptr == x28 && cnt == x29, "mismatch in register usage");
   assert_different_registers(cnt, t0);
 
+  address result = pc();
   mv(t0, zero_words_block_size);
   Label around;
   bltu(cnt, t0, around);
-  {
+  if (StubRoutines::riscv::complete()) {
+    RuntimeAddress zero_blocks = RuntimeAddress(StubRoutines::riscv::zero_blocks());
+    assert(zero_blocks.target() != NULL, "zero_blocks stub has not been generated");
+    result = trampoline_call(zero_blocks);
+    if (result == NULL) {
+      return result;
+    }
+  } else {
     Label loop;
     bind(loop);
     for (int i = 0; i < zero_words_block_size; i++) {
@@ -3117,7 +3160,1477 @@ address MacroAssembler::zero_words(Register ptr, Register cnt) {
     sd(zr, Address(ptr, 0));
     bind(l);
   }
-  return pc();
+  return result;
+}
+
+// -------------------------------------------------------------
+// String, Array & CRC32 Intrinsics Helpers
+// -------------------------------------------------------------
+
+// Blows src, tmp1, tmp2. Accepts Rd == Rs.
+// Inflate 4 bytes to 8 bytes (big-endian byte order for comparison) or standard lo32 inflate:
+// Using shift and logic operations, move every byte of register Rs low32 bits into
+// low byte of every halfword of register Rd, immunity from endianness.
+// Input Rs:  [b7, b6, b5, b4, b3, b2, b1, b0]
+// Output Rd: [0,  b3, 0,  b2, 0,  b1, 0,  b0]
+void MacroAssembler::inflate_lo32(Register Rd, Register Rs, Register tmp1, Register tmp2) {
+  assert_different_registers(Rd, tmp1, tmp2);
+  assert_different_registers(Rs, tmp1, tmp2);
+  li(tmp1, 0x0000FF000000FF00L);
+  li(tmp2, 0x000000FF000000FFL);
+  zero_extend(Rs, Rs, 32);
+  slli(Rd, Rs, 16);
+  orr(Rs, Rd, Rs);
+  andr(tmp2, Rs, tmp2);
+  andr(Rs, Rs, tmp1);
+  slli(Rd, Rs, 8);
+  orr(Rd, Rd, tmp2);
+}
+
+// Input Rs:  [b7, b6, b5, b4, b3, b2, b1, b0]
+// Output Rd: [0,  b7, 0,  b6, 0,  b5, 0,  b4]
+void MacroAssembler::inflate_hi32(Register Rd, Register Rs, Register tmp1, Register tmp2) {
+  assert_different_registers(Rd, tmp1, tmp2);
+  assert_different_registers(Rs, tmp1, tmp2);
+  srli(Rd, Rs, 32);
+  inflate_lo32(Rd, Rd, tmp1, tmp2);
+}
+
+// Count zero bits from lsb to msb in steps of 8 (LL) or 16 (UU/UL/LU) bits.
+void MacroAssembler::ctzc_bit(Register Rd, Register Rs, bool isLL, Register tmp1, Register tmp2) {
+  assert_different_registers(Rd, Rs, tmp1, tmp2);
+  Label Loop;
+  int step = isLL ? 8 : 16;
+  li(Rd, -step);
+  mv(tmp2, Rs);
+  bind(Loop);
+  addi(Rd, Rd, step);
+  andi(tmp1, tmp2, (1 << step) - 1);
+  srli(tmp2, tmp2, step);
+  beqz(tmp1, Loop);
+}
+
+// Compute index by trailing zeros
+void MacroAssembler::compute_index(Register haystack, Register trailing_zeros, Register match_mask,
+                                   Register result, Register char_tmp, Register tmp,
+                                   bool haystack_isL) {
+  Label L_LOOP, DONE;
+  ctzc_bit(trailing_zeros, match_mask, haystack_isL, char_tmp, tmp);
+  srli(trailing_zeros, trailing_zeros, haystack_isL ? 3 : 4);
+  add(result, result, trailing_zeros);
+}
+
+// Zero byte/halfword detection using SWAR
+void MacroAssembler::compute_match_mask(Register src, Register pattern, Register match_mask,
+                                        Register mask1, Register mask2) {
+  assert_different_registers(src, match_mask);
+  xorr(match_mask, src, pattern);
+  sub(src, match_mask, mask1);
+  orr(match_mask, match_mask, mask2);
+  notr(match_mask, match_mask);
+  andr(match_mask, src, match_mask);
+}
+
+/**
+ * Emits code to update CRC-32 with a byte value according to constants in table.
+ *
+ * @param [in,out]crc   Register containing the crc.
+ * @param [in]val       Register containing the byte to fold into the CRC.
+ * @param [in]table     Register containing the table of crc constants.
+ *
+ * Side Effects:
+ *   crc is updated with the intermediate value.
+ *   val is clobbered.
+ */
+void MacroAssembler::update_byte_crc32(Register crc, Register val, Register table) {
+  xorr(val, val, crc);
+  andi(val, val, 0xff);
+  shadd(val, val, table, val, 2);
+  lwu(val, Address(val, 0));
+  srliw(crc, crc, 8);
+  xorr(crc, val, crc);
+}
+
+/**
+ * Emits code to update CRC-32 with a 32-bit word value according to constants in tables.
+ *
+ * @param [in,out]crc   Register containing the crc.
+ * @param [in]v         Register containing the 32-bit word to fold into the CRC.
+ * @param [in]tmp       Scratch register.
+ * @param [in]table0    Register containing table 0 of crc constants.
+ * @param [in]table1    Register containing table 1 of crc constants.
+ * @param [in]table2    Register containing table 2 of crc constants.
+ * @param [in]table3    Register containing table 3 of crc constants.
+ * @param [in]upper     If true, fold the upper 32 bits of 64-bit register v.
+ */
+void MacroAssembler::update_word_crc32(Register crc, Register v, Register tmp,
+                                       Register table0, Register table1, Register table2, Register table3,
+                                       bool upper) {
+  assert_different_registers(crc, v, tmp);
+  if (upper) {
+    srli(v, v, 32);
+    xorr(v, crc, v);
+  } else {
+    xorr(v, crc, v);
+  }
+
+  srli(tmp, v, 24);
+  andi(tmp, tmp, 0xFF);
+  shadd(tmp, tmp, table0, tmp, 2);
+  lwu(crc, Address(tmp, 0));
+
+  srli(tmp, v, 16);
+  andi(tmp, tmp, 0xFF);
+  shadd(tmp, tmp, table1, tmp, 2);
+  lwu(tmp, Address(tmp, 0));
+  xorr(crc, crc, tmp);
+
+  srli(tmp, v, 8);
+  andi(tmp, tmp, 0xFF);
+  shadd(tmp, tmp, table2, tmp, 2);
+  lwu(tmp, Address(tmp, 0));
+  xorr(crc, crc, tmp);
+
+  andi(tmp, v, 0xFF);
+  shadd(tmp, tmp, table3, tmp, 2);
+  lwu(tmp, Address(tmp, 0));
+  xorr(crc, crc, tmp);
+}
+
+/**
+ * Scalar 4-table slicing-by-4/8 CRC32 kernel.
+ *
+ * @param [in,out]crc   Register containing existing CRC (x10 / c_rarg0).
+ * @param [in]buf       Register containing pointer to input byte buffer (x11 / c_rarg1).
+ * @param [in]len       Register containing number of bytes to process (x12 / c_rarg2).
+ */
+void MacroAssembler::kernel_crc32(Register crc, Register buf, Register len,
+                                  Register table0, Register table1, Register table2, Register table3,
+                                  Register tmp1, Register tmp2, Register tmp3,
+                                  Register tmp4, Register tmp5, Register tmp6) {
+  Label L_by32_loop, L_by1_loop, L_exit, L_by1, L_by4;
+  assert_different_registers(crc, buf, len, table0, table1, table2, table3, tmp1, tmp2, tmp3, tmp4, tmp5);
+  assert_different_registers(crc, buf, len, table0, table1, table2, table3, tmp1, tmp2, tmp3, tmp4, tmp6);
+  assert_different_registers(tmp5, tmp6);
+
+  li(table0, (intptr_t)StubRoutines::crc_table_addr());
+  addi(table1, table0, 1 * 256 * sizeof(juint));
+  addi(table2, table1, 1 * 256 * sizeof(juint));
+  addi(table3, table2, 1 * 256 * sizeof(juint));
+
+  notr(crc, crc);
+  zero_extend(crc, crc, 32);
+
+  if (!AvoidUnalignedAccesses) {
+    li(tmp5, 32);
+    blt(len, tmp5, L_by4);
+
+    subi(len, len, 32);
+
+    // Process 32 bytes per iteration using 4x 64-bit loads and 4 lookup tables
+    bind(L_by32_loop);
+    ld(tmp1, Address(buf, 0));
+    ld(tmp2, Address(buf, 8));
+    ld(tmp3, Address(buf, 16));
+    ld(tmp4, Address(buf, 24));
+    addi(buf, buf, 32);
+
+    update_word_crc32(crc, tmp1, tmp5, table0, table1, table2, table3, false);
+    update_word_crc32(crc, tmp1, tmp5, table0, table1, table2, table3, true);
+    update_word_crc32(crc, tmp2, tmp5, table0, table1, table2, table3, false);
+    update_word_crc32(crc, tmp2, tmp5, table0, table1, table2, table3, true);
+    update_word_crc32(crc, tmp3, tmp5, table0, table1, table2, table3, false);
+    update_word_crc32(crc, tmp3, tmp5, table0, table1, table2, table3, true);
+    update_word_crc32(crc, tmp4, tmp5, table0, table1, table2, table3, false);
+    update_word_crc32(crc, tmp4, tmp5, table0, table1, table2, table3, true);
+
+    subi(len, len, 32);
+    bgez(len, L_by32_loop);
+    addi(len, len, 32);
+    beqz(len, L_exit);
+
+    bind(L_by4);
+    li(tmp5, 4);
+    blt(len, tmp5, L_by1);
+    lwu(tmp1, Address(buf, 0));
+    addi(buf, buf, 4);
+    subi(len, len, 4);
+    update_word_crc32(crc, tmp1, tmp5, table0, table1, table2, table3, false);
+    j(L_by4);
+  }
+
+  bind(L_by1);
+  blez(len, L_exit);
+
+  // Folding the remaining 1..3 bytes
+  bind(L_by1_loop);
+  lbu(tmp2, Address(buf, 0));
+  addi(buf, buf, 1);
+  subi(len, len, 1);
+  update_byte_crc32(crc, tmp2, table0);
+  bgtz(len, L_by1_loop);
+
+  bind(L_exit);
+  notr(crc, crc);
+  sext_w(crc, crc);
+}
+
+typedef void (MacroAssembler::* load_chr_insn)(Register rd, Address adr, Register temp);
+
+// StringUTF16.indexOfChar / StringLatin1.indexOfChar (short string helper)
+void MacroAssembler::string_indexof_char_short(Register str1, Register cnt1,
+                                               Register ch, Register result,
+                                               bool isL) {
+  Register ch1 = t0;
+  Register index = t1;
+
+  BLOCK_COMMENT("string_indexof_char_short {");
+
+  Label LOOP, LOOP1, LOOP4, LOOP8;
+  Label MATCH, MATCH1, MATCH2, MATCH3,
+        MATCH4, MATCH5, MATCH6, MATCH7, NOMATCH;
+
+  mv(result, -1);
+  mv(index, zr);
+
+  bind(LOOP);
+  addi(t0, index, 8);
+  ble(t0, cnt1, LOOP8);
+  addi(t0, index, 4);
+  ble(t0, cnt1, LOOP4);
+  j(LOOP1);
+
+  bind(LOOP8);
+  isL ? lbu(ch1, Address(str1, 0)) : lhu(ch1, Address(str1, 0));
+  beq(ch, ch1, MATCH);
+  isL ? lbu(ch1, Address(str1, 1)) : lhu(ch1, Address(str1, 2));
+  beq(ch, ch1, MATCH1);
+  isL ? lbu(ch1, Address(str1, 2)) : lhu(ch1, Address(str1, 4));
+  beq(ch, ch1, MATCH2);
+  isL ? lbu(ch1, Address(str1, 3)) : lhu(ch1, Address(str1, 6));
+  beq(ch, ch1, MATCH3);
+  isL ? lbu(ch1, Address(str1, 4)) : lhu(ch1, Address(str1, 8));
+  beq(ch, ch1, MATCH4);
+  isL ? lbu(ch1, Address(str1, 5)) : lhu(ch1, Address(str1, 10));
+  beq(ch, ch1, MATCH5);
+  isL ? lbu(ch1, Address(str1, 6)) : lhu(ch1, Address(str1, 12));
+  beq(ch, ch1, MATCH6);
+  isL ? lbu(ch1, Address(str1, 7)) : lhu(ch1, Address(str1, 14));
+  beq(ch, ch1, MATCH7);
+  addi(index, index, 8);
+  addi(str1, str1, isL ? 8 : 16);
+  blt(index, cnt1, LOOP);
+  j(NOMATCH);
+
+  bind(LOOP4);
+  isL ? lbu(ch1, Address(str1, 0)) : lhu(ch1, Address(str1, 0));
+  beq(ch, ch1, MATCH);
+  isL ? lbu(ch1, Address(str1, 1)) : lhu(ch1, Address(str1, 2));
+  beq(ch, ch1, MATCH1);
+  isL ? lbu(ch1, Address(str1, 2)) : lhu(ch1, Address(str1, 4));
+  beq(ch, ch1, MATCH2);
+  isL ? lbu(ch1, Address(str1, 3)) : lhu(ch1, Address(str1, 6));
+  beq(ch, ch1, MATCH3);
+  addi(index, index, 4);
+  addi(str1, str1, isL ? 4 : 8);
+  bge(index, cnt1, NOMATCH);
+
+  bind(LOOP1);
+  isL ? lbu(ch1, Address(str1, 0)) : lhu(ch1, Address(str1, 0));
+  beq(ch, ch1, MATCH);
+  addi(index, index, 1);
+  addi(str1, str1, isL ? 1 : 2);
+  blt(index, cnt1, LOOP1);
+  j(NOMATCH);
+
+  bind(MATCH1);
+  addi(index, index, 1);
+  j(MATCH);
+
+  bind(MATCH2);
+  addi(index, index, 2);
+  j(MATCH);
+
+  bind(MATCH3);
+  addi(index, index, 3);
+  j(MATCH);
+
+  bind(MATCH4);
+  addi(index, index, 4);
+  j(MATCH);
+
+  bind(MATCH5);
+  addi(index, index, 5);
+  j(MATCH);
+
+  bind(MATCH6);
+  addi(index, index, 6);
+  j(MATCH);
+
+  bind(MATCH7);
+  addi(index, index, 7);
+
+  bind(MATCH);
+  mv(result, index);
+  bind(NOMATCH);
+  BLOCK_COMMENT("} string_indexof_char_short");
+}
+
+// StringUTF16.indexOfChar / StringLatin1.indexOfChar
+void MacroAssembler::string_indexof_char(Register str1, Register cnt1,
+                                         Register ch, Register result,
+                                         Register tmp1, Register tmp2,
+                                         Register tmp3, Register tmp4,
+                                         bool isL) {
+  Label CH1_LOOP, HIT, NOMATCH, DONE, DO_LONG;
+  Register ch1 = t0;
+  Register orig_cnt = t1;
+  Register mask1 = tmp3;
+  Register mask2 = tmp2;
+  Register match_mask = tmp1;
+  Register trailing_char = tmp4;
+  Register unaligned_elems = tmp4;
+
+  BLOCK_COMMENT("string_indexof_char {");
+  beqz(cnt1, NOMATCH);
+
+  addi(t0, cnt1, isL ? -32 : -16);
+  bgtz(t0, DO_LONG);
+  string_indexof_char_short(str1, cnt1, ch, result, isL);
+  j(DONE);
+
+  bind(DO_LONG);
+  mv(orig_cnt, cnt1);
+  if (AvoidUnalignedAccesses) {
+    Label ALIGNED;
+    andi(unaligned_elems, str1, 0x7);
+    beqz(unaligned_elems, ALIGNED);
+    sub(unaligned_elems, unaligned_elems, 8);
+    neg(unaligned_elems, unaligned_elems);
+    if (!isL) {
+      srli(unaligned_elems, unaligned_elems, 1);
+    }
+    // do unaligned part per element
+    string_indexof_char_short(str1, unaligned_elems, ch, result, isL);
+    bgez(result, DONE);
+    mv(orig_cnt, cnt1);
+    sub(cnt1, cnt1, unaligned_elems);
+    bind(ALIGNED);
+  }
+
+  // duplicate ch
+  if (isL) {
+    slli(ch1, ch, 8);
+    orr(ch, ch1, ch);
+  }
+  slli(ch1, ch, 16);
+  orr(ch, ch1, ch);
+  slli(ch1, ch, 32);
+  orr(ch, ch1, ch);
+
+  if (!isL) {
+    slli(cnt1, cnt1, 1);
+  }
+
+  uint64_t mask0101 = UCONST64(0x0101010101010101);
+  uint64_t mask0001 = UCONST64(0x0001000100010001);
+  mv(mask1, isL ? mask0101 : mask0001);
+  uint64_t mask7f7f = UCONST64(0x7f7f7f7f7f7f7f7f);
+  uint64_t mask7fff = UCONST64(0x7fff7fff7fff7fff);
+  mv(mask2, isL ? mask7f7f : mask7fff);
+
+  bind(CH1_LOOP);
+  ld(ch1, Address(str1, 0));
+  addi(str1, str1, 8);
+  addi(cnt1, cnt1, -8);
+  compute_match_mask(ch1, ch, match_mask, mask1, mask2);
+  bnez(match_mask, HIT);
+  bgtz(cnt1, CH1_LOOP);
+  j(NOMATCH);
+
+  bind(HIT);
+  ctzc_bit(trailing_char, match_mask, isL, ch1, result);
+  srli(trailing_char, trailing_char, 3);
+  addi(cnt1, cnt1, 8);
+  ble(cnt1, trailing_char, NOMATCH);
+  // match case
+  if (!isL) {
+    srli(cnt1, cnt1, 1);
+    srli(trailing_char, trailing_char, 1);
+  }
+
+  sub(result, orig_cnt, cnt1);
+  add(result, result, trailing_char);
+  j(DONE);
+
+  bind(NOMATCH);
+  mv(result, -1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_indexof_char");
+}
+
+// Search for needle in haystack and return index or -1
+// x10: result
+// x11: haystack
+// x12: haystack_len
+// x13: needle
+// x14: needle_len
+void MacroAssembler::string_indexof(Register haystack, Register needle,
+                                    Register haystack_len, Register needle_len,
+                                    Register tmp1, Register tmp2,
+                                    Register tmp3, Register tmp4,
+                                    Register tmp5, Register tmp6,
+                                    Register result, int ae) {
+  assert(ae != LU, "Invalid encoding");
+
+  Label LINEARSEARCH, LINEARSTUB, DONE, NOMATCH;
+
+  Register ch1 = t0;
+  Register ch2 = t1;
+  Register nlen_tmp = tmp1; // needle len tmp
+  Register hlen_tmp = tmp2; // haystack len tmp
+  Register result_tmp = tmp4;
+
+  bool isLL = ae == LL;
+
+  bool needle_isL = ae == LL || ae == UL;
+  bool haystack_isL = ae == LL || ae == LU;
+  int needle_chr_shift = needle_isL ? 0 : 1;
+  int haystack_chr_shift = haystack_isL ? 0 : 1;
+  int needle_chr_size = needle_isL ? 1 : 2;
+  int haystack_chr_size = haystack_isL ? 1 : 2;
+  load_chr_insn needle_load_1chr = needle_isL ? (load_chr_insn)&MacroAssembler::lbu :
+                              (load_chr_insn)&MacroAssembler::lhu;
+  load_chr_insn haystack_load_1chr = haystack_isL ? (load_chr_insn)&MacroAssembler::lbu :
+                                (load_chr_insn)&MacroAssembler::lhu;
+
+  BLOCK_COMMENT("string_indexof {");
+
+  // needle_len >= 8 && needle_len < 256 && needle_len < haystack_len/4, use bmh algorithm.
+  sub(result_tmp, haystack_len, needle_len);
+  // needle_len < 8, use linear scan
+  sub(t0, needle_len, 8);
+  bltz(t0, LINEARSEARCH);
+  // needle_len >= 256, use linear scan
+  sub(t0, needle_len, 256);
+  bgez(t0, LINEARSTUB);
+  // needle_len >= haystack_len/4, use linear scan
+  srli(t0, haystack_len, 2);
+  bge(needle_len, t0, LINEARSTUB);
+
+  // Boyer-Moore-Horspool algorithm
+  Label BCLOOP, BCSKIP, BMLOOPSTR2, BMLOOPSTR1, BMSKIP, BMADV, BMMATCH,
+        BMLOOPSTR1_LASTCMP, BMLOOPSTR1_CMP, BMLOOPSTR1_AFTER_LOAD, BM_INIT_LOOP;
+
+  Register haystack_end = haystack_len;
+  Register skipch = tmp2;
+
+  const int firstStep = isLL ? 7 : 3;
+  const int ASIZE = 256;
+  const int STORE_BYTES = 8; // 8 bytes stored per instruction(sd)
+
+  sub(sp, sp, ASIZE);
+
+  // init BC offset table with default value: needle_len
+  slli(t0, needle_len, 8);
+  orr(t0, t0, needle_len); // [63...16][needle_len][needle_len]
+  slli(tmp1, t0, 16);
+  orr(t0, tmp1, t0); // [63...32][needle_len][needle_len][needle_len][needle_len]
+  slli(tmp1, t0, 32);
+  orr(tmp5, tmp1, t0); // tmp5: 8 elements [needle_len]
+
+  mv(ch1, sp);  // ch1 is t0
+  mv(tmp6, ASIZE / STORE_BYTES); // loop iterations
+
+  bind(BM_INIT_LOOP);
+  for (int i = 0; i < 4; i++) {
+    sd(tmp5, Address(ch1, i * wordSize));
+  }
+  add(ch1, ch1, 32);
+  sub(tmp6, tmp6, 4);
+  bgtz(tmp6, BM_INIT_LOOP);
+
+  sub(nlen_tmp, needle_len, 1); // m - 1, index of the last element in pattern
+  Register orig_haystack = tmp5;
+  mv(orig_haystack, haystack);
+  // result_tmp = tmp4
+  shadd(haystack_end, result_tmp, haystack, haystack_end, haystack_chr_shift);
+  sub(ch2, needle_len, 1); // bc offset init value, ch2 is t1
+  mv(tmp3, needle);
+
+  bind(BCLOOP);
+  (this->*needle_load_1chr)(ch1, Address(tmp3, 0), noreg);
+  add(tmp3, tmp3, needle_chr_size);
+  if (!needle_isL) {
+    // ae == UU
+    mv(tmp6, ASIZE);
+    bgeu(ch1, tmp6, BCSKIP);
+  }
+  add(tmp4, sp, ch1);
+  sb(ch2, Address(tmp4, 0)); // store skip offset to BC offset table
+
+  bind(BCSKIP);
+  sub(ch2, ch2, 1); // for next pattern element, skip distance -1
+  bgtz(ch2, BCLOOP);
+
+  // tmp6: pattern end, address after needle
+  shadd(tmp6, needle_len, needle, tmp6, needle_chr_shift);
+  if (needle_isL == haystack_isL) {
+    // load last 8 bytes (8LL/4UU symbols)
+    ld(tmp6, Address(tmp6, -wordSize));
+  } else {
+    // UL: from UTF-16(source) search Latin1(pattern)
+    lwu(tmp6, Address(tmp6, -wordSize / 2)); // load last 4 bytes(4 symbols)
+    srli(tmp3, tmp6, BitsPerByte * (wordSize / 2 - needle_chr_size));
+    slli(ch2, tmp6, 64 - 24);
+    srli(ch2, ch2, 64 - 8);
+    slli(ch1, tmp6, 64 - 16);
+    srli(ch1, ch1, 64 - 8);
+    andi(tmp6, tmp6, 0xff);
+    slli(ch2, ch2, 16);
+    orr(ch2, ch2, ch1);
+    slli(result, tmp3, 48); // use result as temp register
+    orr(tmp6, tmp6, result);
+    slli(result, ch2, 16);
+    orr(tmp6, tmp6, result);
+  }
+
+  bind(BMLOOPSTR2);
+  // compare pattern to source string backward
+  shadd(result, nlen_tmp, haystack, result, haystack_chr_shift);
+  (this->*haystack_load_1chr)(skipch, Address(result, 0), noreg);
+  sub(nlen_tmp, nlen_tmp, firstStep); // nlen_tmp is positive here, because needle_len >= 8
+  if (needle_isL == haystack_isL) {
+    srli(tmp3, tmp6, BitsPerByte * (wordSize - needle_chr_size)); // UU/LL: pattern[m-1]
+  }
+  if (!isLL) { // UU/UL case
+    slli(ch2, nlen_tmp, 1); // offsets in bytes
+  }
+  bne(tmp3, skipch, BMSKIP); // if not equal, skipch is bad char
+  add(result, haystack, isLL ? nlen_tmp : ch2);
+  ld(ch2, Address(result, 0)); // load 8 bytes from source string
+  mv(ch1, tmp6);
+  if (isLL) {
+    j(BMLOOPSTR1_AFTER_LOAD);
+  } else {
+    sub(nlen_tmp, nlen_tmp, 1); // no need to branch for UU/UL case. cnt1 >= 8
+    j(BMLOOPSTR1_CMP);
+  }
+
+  bind(BMLOOPSTR1);
+  shadd(ch1, nlen_tmp, needle, ch1, needle_chr_shift);
+  (this->*needle_load_1chr)(ch1, Address(ch1, 0), noreg);
+  shadd(ch2, nlen_tmp, haystack, ch2, haystack_chr_shift);
+  (this->*haystack_load_1chr)(ch2, Address(ch2, 0), noreg);
+
+  bind(BMLOOPSTR1_AFTER_LOAD);
+  sub(nlen_tmp, nlen_tmp, 1);
+  bltz(nlen_tmp, BMLOOPSTR1_LASTCMP);
+
+  bind(BMLOOPSTR1_CMP);
+  beq(ch1, ch2, BMLOOPSTR1);
+
+  bind(BMSKIP);
+  if (!isLL) {
+    // if we've met UTF symbol while searching Latin1 pattern, then we can
+    // skip needle_len symbols
+    if (needle_isL != haystack_isL) {
+      mv(result_tmp, needle_len);
+    } else {
+      mv(result_tmp, 1);
+    }
+    mv(t0, ASIZE);
+    bgeu(skipch, t0, BMADV);
+  }
+  add(result_tmp, sp, skipch);
+  lbu(result_tmp, Address(result_tmp, 0)); // load skip offset
+
+  bind(BMADV);
+  sub(nlen_tmp, needle_len, 1);
+  // move haystack after bad char skip offset
+  shadd(haystack, result_tmp, haystack, result, haystack_chr_shift);
+  ble(haystack, haystack_end, BMLOOPSTR2);
+  add(sp, sp, ASIZE);
+  j(NOMATCH);
+
+  bind(BMLOOPSTR1_LASTCMP);
+  bne(ch1, ch2, BMSKIP);
+
+  bind(BMMATCH);
+  sub(result, haystack, orig_haystack);
+  if (!haystack_isL) {
+    srli(result, result, 1);
+  }
+  add(sp, sp, ASIZE);
+  j(DONE);
+
+  bind(LINEARSTUB);
+  sub(t0, needle_len, 16); // small patterns still should be handled by simple algorithm
+  bltz(t0, LINEARSEARCH);
+  mv(result, zr);
+  RuntimeAddress stub = NULL;
+  if (isLL) {
+    stub = RuntimeAddress(StubRoutines::riscv::string_indexof_linear_ll());
+    assert(stub.target() != NULL, "string_indexof_linear_ll stub has not been generated");
+  } else if (needle_isL) {
+    stub = RuntimeAddress(StubRoutines::riscv::string_indexof_linear_ul());
+    assert(stub.target() != NULL, "string_indexof_linear_ul stub has not been generated");
+  } else {
+    stub = RuntimeAddress(StubRoutines::riscv::string_indexof_linear_uu());
+    assert(stub.target() != NULL, "string_indexof_linear_uu stub has not been generated");
+  }
+  trampoline_call(stub);
+  j(DONE);
+
+  bind(NOMATCH);
+  mv(result, -1);
+  j(DONE);
+
+  bind(LINEARSEARCH);
+  string_indexof_linearscan(haystack, needle, haystack_len, needle_len, tmp1, tmp2, tmp3, tmp4, -1, result, ae);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_indexof");
+}
+
+// 10-argument overload matching AArch64 JDK 8u signature
+void MacroAssembler::string_indexof(Register haystack, Register needle,
+                                    Register haystack_len, Register needle_len,
+                                    Register tmp1, Register tmp2,
+                                    Register tmp3, Register tmp4,
+                                    int int_cnt1, Register result) {
+  string_indexof_linearscan(haystack, needle, haystack_len, needle_len,
+                            tmp1, tmp2, tmp3, tmp4, int_cnt1, result, UU);
+}
+
+// string_indexof_linearscan
+// result: x10
+// src (haystack): x11
+// src_count (haystack_len): x12
+// pattern (needle): x13
+// pattern_count (needle_len): x14 or 1/2/3/4
+void MacroAssembler::string_indexof_linearscan(Register haystack, Register needle,
+                                               Register haystack_len, Register needle_len,
+                                               Register tmp1, Register tmp2,
+                                               Register tmp3, Register tmp4,
+                                               int needle_con_cnt, Register result, int ae) {
+  // Note:
+  // needle_con_cnt > 0 means needle_len register is invalid, needle length is constant
+  // for UU/LL: needle_con_cnt[1, 4], UL: needle_con_cnt = 1
+  assert(needle_con_cnt <= 4, "Invalid needle constant count");
+  assert(ae != LU, "Invalid encoding");
+
+  Register ch1 = t0;
+  Register ch2 = t1;
+  Register hlen_neg = haystack_len, nlen_neg = needle_len;
+  Register nlen_tmp = tmp1, hlen_tmp = tmp2, result_tmp = tmp4;
+
+  bool isLL = ae == LL;
+
+  bool needle_isL = ae == LL || ae == UL;
+  bool haystack_isL = ae == LL || ae == LU;
+  int needle_chr_shift = needle_isL ? 0 : 1;
+  int haystack_chr_shift = haystack_isL ? 0 : 1;
+  int needle_chr_size = needle_isL ? 1 : 2;
+  int haystack_chr_size = haystack_isL ? 1 : 2;
+
+  load_chr_insn needle_load_1chr = needle_isL ? (load_chr_insn)&MacroAssembler::lbu :
+                              (load_chr_insn)&MacroAssembler::lhu;
+  load_chr_insn haystack_load_1chr = haystack_isL ? (load_chr_insn)&MacroAssembler::lbu :
+                                (load_chr_insn)&MacroAssembler::lhu;
+  load_chr_insn load_2chr = isLL ? (load_chr_insn)&MacroAssembler::lhu : (load_chr_insn)&MacroAssembler::lwu;
+  load_chr_insn load_4chr = isLL ? (load_chr_insn)&MacroAssembler::lwu : (load_chr_insn)&MacroAssembler::ld;
+
+  Label DO1, DO2, DO3, MATCH, NOMATCH, DONE;
+
+  Register first = tmp3;
+
+  if (needle_con_cnt == -1) {
+    Label DOSHORT, FIRST_LOOP, STR2_NEXT, STR1_LOOP, STR1_NEXT;
+
+    sub(result_tmp, haystack_len, needle_len);
+    sub(t0, needle_len, needle_isL == haystack_isL ? 4 : 2);
+    bltz(t0, DOSHORT);
+
+    (this->*needle_load_1chr)(first, Address(needle, 0), noreg);
+    slli(t0, needle_len, needle_chr_shift);
+    add(needle, needle, t0);
+    neg(nlen_neg, t0);
+    slli(t0, result_tmp, haystack_chr_shift);
+    add(haystack, haystack, t0);
+    neg(hlen_neg, t0);
+
+    bind(FIRST_LOOP);
+    add(t0, haystack, hlen_neg);
+    (this->*haystack_load_1chr)(ch2, Address(t0, 0), noreg);
+    beq(first, ch2, STR1_LOOP);
+
+    bind(STR2_NEXT);
+    add(hlen_neg, hlen_neg, haystack_chr_size);
+    blez(hlen_neg, FIRST_LOOP);
+    j(NOMATCH);
+
+    bind(STR1_LOOP);
+    add(nlen_tmp, nlen_neg, needle_chr_size);
+    add(hlen_tmp, hlen_neg, haystack_chr_size);
+    bgez(nlen_tmp, MATCH);
+
+    bind(STR1_NEXT);
+    add(ch1, needle, nlen_tmp);
+    (this->*needle_load_1chr)(ch1, Address(ch1, 0), noreg);
+    add(ch2, haystack, hlen_tmp);
+    (this->*haystack_load_1chr)(ch2, Address(ch2, 0), noreg);
+    bne(ch1, ch2, STR2_NEXT);
+    add(nlen_tmp, nlen_tmp, needle_chr_size);
+    add(hlen_tmp, hlen_tmp, haystack_chr_size);
+    bltz(nlen_tmp, STR1_NEXT);
+    j(MATCH);
+
+    bind(DOSHORT);
+    if (needle_isL == haystack_isL) {
+      sub(t0, needle_len, 2);
+      bltz(t0, DO1);
+      bgtz(t0, DO3);
+    }
+  }
+
+  if (needle_con_cnt == 4) {
+    Label CH1_LOOP;
+    (this->*load_4chr)(ch1, Address(needle, 0), noreg);
+    sub(result_tmp, haystack_len, 4);
+    slli(tmp3, result_tmp, haystack_chr_shift);
+    add(haystack, haystack, tmp3);
+    neg(hlen_neg, tmp3);
+
+    bind(CH1_LOOP);
+    add(ch2, haystack, hlen_neg);
+    (this->*load_4chr)(ch2, Address(ch2, 0), noreg);
+    beq(ch1, ch2, MATCH);
+    add(hlen_neg, hlen_neg, haystack_chr_size);
+    blez(hlen_neg, CH1_LOOP);
+    j(NOMATCH);
+  }
+
+  if ((needle_con_cnt == -1 && needle_isL == haystack_isL) || needle_con_cnt == 2) {
+    Label CH1_LOOP;
+    BLOCK_COMMENT("string_indexof DO2 {");
+    bind(DO2);
+    (this->*load_2chr)(ch1, Address(needle, 0), noreg);
+    if (needle_con_cnt == 2) {
+      sub(result_tmp, haystack_len, 2);
+    }
+    slli(tmp3, result_tmp, haystack_chr_shift);
+    add(haystack, haystack, tmp3);
+    neg(hlen_neg, tmp3);
+
+    bind(CH1_LOOP);
+    add(tmp3, haystack, hlen_neg);
+    (this->*load_2chr)(ch2, Address(tmp3, 0), noreg);
+    beq(ch1, ch2, MATCH);
+    add(hlen_neg, hlen_neg, haystack_chr_size);
+    blez(hlen_neg, CH1_LOOP);
+    j(NOMATCH);
+    BLOCK_COMMENT("} string_indexof DO2");
+  }
+
+  if ((needle_con_cnt == -1 && needle_isL == haystack_isL) || needle_con_cnt == 3) {
+    Label FIRST_LOOP, STR2_NEXT, STR1_LOOP;
+    BLOCK_COMMENT("string_indexof DO3 {");
+
+    bind(DO3);
+    (this->*load_2chr)(first, Address(needle, 0), noreg);
+    (this->*needle_load_1chr)(ch1, Address(needle, 2 * needle_chr_size), noreg);
+    if (needle_con_cnt == 3) {
+      sub(result_tmp, haystack_len, 3);
+    }
+    slli(hlen_tmp, result_tmp, haystack_chr_shift);
+    add(haystack, haystack, hlen_tmp);
+    neg(hlen_neg, hlen_tmp);
+
+    bind(FIRST_LOOP);
+    add(ch2, haystack, hlen_neg);
+    (this->*load_2chr)(ch2, Address(ch2, 0), noreg);
+    beq(first, ch2, STR1_LOOP);
+
+    bind(STR2_NEXT);
+    add(hlen_neg, hlen_neg, haystack_chr_size);
+    blez(hlen_neg, FIRST_LOOP);
+    j(NOMATCH);
+
+    bind(STR1_LOOP);
+    add(hlen_tmp, hlen_neg, 2 * haystack_chr_size);
+    add(ch2, haystack, hlen_tmp);
+    (this->*haystack_load_1chr)(ch2, Address(ch2, 0), noreg);
+    bne(ch1, ch2, STR2_NEXT);
+    j(MATCH);
+    BLOCK_COMMENT("} string_indexof DO3");
+  }
+
+  if (needle_con_cnt == -1 || needle_con_cnt == 1) {
+    Label DO1_LOOP;
+
+    BLOCK_COMMENT("string_indexof DO1 {");
+    bind(DO1);
+    (this->*needle_load_1chr)(ch1, Address(needle, 0), noreg);
+    sub(result_tmp, haystack_len, 1);
+    mv(tmp3, result_tmp);
+    if (haystack_chr_shift) {
+      slli(tmp3, result_tmp, haystack_chr_shift);
+    }
+    add(haystack, haystack, tmp3);
+    neg(hlen_neg, tmp3);
+
+    bind(DO1_LOOP);
+    add(tmp3, haystack, hlen_neg);
+    (this->*haystack_load_1chr)(ch2, Address(tmp3, 0), noreg);
+    beq(ch1, ch2, MATCH);
+    add(hlen_neg, hlen_neg, haystack_chr_size);
+    blez(hlen_neg, DO1_LOOP);
+    BLOCK_COMMENT("} string_indexof DO1");
+  }
+
+  bind(NOMATCH);
+  mv(result, -1);
+  j(DONE);
+
+  bind(MATCH);
+  srai(t0, hlen_neg, haystack_chr_shift);
+  add(result, result_tmp, t0);
+
+  bind(DONE);
+}
+
+// Compare strings (JDK 8u: cnt1 and cnt2 are passed in chars, NOT bytes!)
+void MacroAssembler::string_compare(Register str1, Register str2,
+                                    Register cnt1, Register cnt2, Register result,
+                                    Register tmp1, Register tmp2, Register tmp3,
+                                    int ae) {
+  Label DONE, SHORT_LOOP, SHORT_STRING, SHORT_LAST, TAIL, STUB,
+      DIFFERENCE, NEXT_WORD, SHORT_LOOP_TAIL, SHORT_LAST2, SHORT_LAST_INIT,
+      SHORT_LOOP_START, TAIL_CHECK, L;
+
+  const int STUB_THRESHOLD = 64 + 8;
+  bool isLL = ae == LL;
+  bool isLU = ae == LU;
+  bool isUL = ae == UL;
+
+  bool str1_isL = isLL || isLU;
+  bool str2_isL = isLL || isUL;
+
+  // for L strings, 1 byte for 1 character
+  // for U strings, 2 bytes for 1 character
+  int str1_chr_size = str1_isL ? 1 : 2;
+  int str2_chr_size = str2_isL ? 1 : 2;
+  int minCharsInWord = isLL ? wordSize : wordSize / 2;
+
+  load_chr_insn str1_load_chr = str1_isL ? (load_chr_insn)&MacroAssembler::lbu : (load_chr_insn)&MacroAssembler::lhu;
+  load_chr_insn str2_load_chr = str2_isL ? (load_chr_insn)&MacroAssembler::lbu : (load_chr_insn)&MacroAssembler::lhu;
+
+  BLOCK_COMMENT("string_compare {");
+
+  // NOTE (JDK 8u vs JDK 9+): In JDK 8u, StrCompNode passes cnt1 and cnt2
+  // directly in characters (char[].length), NOT in bytes! Do NOT shift cnt1/cnt2
+  // right by 1 here.
+
+  // Compute the minimum of the string lengths and save the difference in result.
+  subw(result, cnt1, cnt2);
+  bgt(cnt1, cnt2, L);
+  mv(cnt2, cnt1);
+  bind(L);
+
+  // A very short string
+  li(t0, minCharsInWord);
+  ble(cnt2, t0, SHORT_STRING);
+
+  // Compare longwords
+  // load first parts of strings and finish initialization while loading
+  {
+    if (str1_isL == str2_isL) { // LL or UU
+      // load 8 bytes once to compare
+      ld(tmp1, Address(str1, 0));
+      beq(str1, str2, DONE);
+      ld(tmp2, Address(str2, 0));
+      li(t0, STUB_THRESHOLD);
+      bge(cnt2, t0, STUB);
+      sub(cnt2, cnt2, minCharsInWord);
+      beqz(cnt2, TAIL_CHECK);
+      // convert cnt2 from characters to bytes
+      if (!str1_isL) {
+        slli(cnt2, cnt2, 1);
+      }
+      add(str2, str2, cnt2);
+      add(str1, str1, cnt2);
+      sub(cnt2, zr, cnt2);
+    } else if (isLU) { // LU case
+      lwu(tmp1, Address(str1, 0));
+      ld(tmp2, Address(str2, 0));
+      li(t0, STUB_THRESHOLD);
+      bge(cnt2, t0, STUB);
+      addi(cnt2, cnt2, -4);
+      add(str1, str1, cnt2);
+      sub(cnt1, zr, cnt2);
+      slli(cnt2, cnt2, 1);
+      add(str2, str2, cnt2);
+      inflate_lo32(tmp3, tmp1);
+      mv(tmp1, tmp3);
+      sub(cnt2, zr, cnt2);
+      addi(cnt1, cnt1, 4);
+    } else { // UL case
+      ld(tmp1, Address(str1, 0));
+      lwu(tmp2, Address(str2, 0));
+      li(t0, STUB_THRESHOLD);
+      bge(cnt2, t0, STUB);
+      addi(cnt2, cnt2, -4);
+      slli(t0, cnt2, 1);
+      sub(cnt1, zr, t0);
+      add(str1, str1, t0);
+      add(str2, str2, cnt2);
+      inflate_lo32(tmp3, tmp2);
+      mv(tmp2, tmp3);
+      sub(cnt2, zr, cnt2);
+      addi(cnt1, cnt1, 8);
+    }
+    addi(cnt2, cnt2, isUL ? 4 : 8);
+    bgez(cnt2, TAIL);
+    xorr(tmp3, tmp1, tmp2);
+    bnez(tmp3, DIFFERENCE);
+
+    // main loop
+    bind(NEXT_WORD);
+    if (str1_isL == str2_isL) { // LL or UU
+      add(t0, str1, cnt2);
+      ld(tmp1, Address(t0, 0));
+      add(t0, str2, cnt2);
+      ld(tmp2, Address(t0, 0));
+      addi(cnt2, cnt2, 8);
+    } else if (isLU) { // LU case
+      add(t0, str1, cnt1);
+      lwu(tmp1, Address(t0, 0));
+      add(t0, str2, cnt2);
+      ld(tmp2, Address(t0, 0));
+      addi(cnt1, cnt1, 4);
+      inflate_lo32(tmp3, tmp1);
+      mv(tmp1, tmp3);
+      addi(cnt2, cnt2, 8);
+    } else { // UL case
+      add(t0, str2, cnt2);
+      lwu(tmp2, Address(t0, 0));
+      add(t0, str1, cnt1);
+      ld(tmp1, Address(t0, 0));
+      inflate_lo32(tmp3, tmp2);
+      mv(tmp2, tmp3);
+      addi(cnt1, cnt1, 8);
+      addi(cnt2, cnt2, 4);
+    }
+    bgez(cnt2, TAIL);
+
+    xorr(tmp3, tmp1, tmp2);
+    beqz(tmp3, NEXT_WORD);
+    j(DIFFERENCE);
+    bind(TAIL);
+    xorr(tmp3, tmp1, tmp2);
+    bnez(tmp3, DIFFERENCE);
+    // Last longword. In the case where length == 4 we compare the
+    // same longword twice, but that's still faster than another
+    // conditional branch.
+    if (str1_isL == str2_isL) { // LL or UU
+      ld(tmp1, Address(str1, 0));
+      ld(tmp2, Address(str2, 0));
+    } else if (isLU) { // LU case
+      lwu(tmp1, Address(str1, 0));
+      ld(tmp2, Address(str2, 0));
+      inflate_lo32(tmp3, tmp1);
+      mv(tmp1, tmp3);
+    } else { // UL case
+      lwu(tmp2, Address(str2, 0));
+      ld(tmp1, Address(str1, 0));
+      inflate_lo32(tmp3, tmp2);
+      mv(tmp2, tmp3);
+    }
+    bind(TAIL_CHECK);
+    xorr(tmp3, tmp1, tmp2);
+    beqz(tmp3, DONE);
+
+    // Find the first different characters in the longwords and
+    // compute their difference.
+    bind(DIFFERENCE);
+    ctzc_bit(result, tmp3, isLL); // count zero from lsb to msb
+    srl(tmp1, tmp1, result);
+    srl(tmp2, tmp2, result);
+    if (isLL) {
+      andi(tmp1, tmp1, 0xFF);
+      andi(tmp2, tmp2, 0xFF);
+    } else {
+      andi(tmp1, tmp1, 0xFFFF);
+      andi(tmp2, tmp2, 0xFFFF);
+    }
+    subw(result, tmp1, tmp2);
+    j(DONE);
+  }
+
+  bind(STUB);
+  RuntimeAddress stub = NULL;
+  switch (ae) {
+    case LL:
+      stub = RuntimeAddress(StubRoutines::riscv::compare_long_string_LL());
+      break;
+    case UU:
+      stub = RuntimeAddress(StubRoutines::riscv::compare_long_string_UU());
+      break;
+    case LU:
+      stub = RuntimeAddress(StubRoutines::riscv::compare_long_string_LU());
+      break;
+    case UL:
+      stub = RuntimeAddress(StubRoutines::riscv::compare_long_string_UL());
+      break;
+    default:
+      ShouldNotReachHere();
+  }
+  assert(stub.target() != NULL, "compare_long_string stub has not been generated");
+  trampoline_call(stub);
+  j(DONE);
+
+  bind(SHORT_STRING);
+  // Is the minimum length zero?
+  beqz(cnt2, DONE);
+  // arrange code to do most branches while loading and loading next characters
+  // while comparing previous
+  (this->*str1_load_chr)(tmp1, Address(str1, 0), t0);
+  addi(str1, str1, str1_chr_size);
+  addi(cnt2, cnt2, -1);
+  beqz(cnt2, SHORT_LAST_INIT);
+  (this->*str2_load_chr)(cnt1, Address(str2, 0), t0);
+  addi(str2, str2, str2_chr_size);
+  j(SHORT_LOOP_START);
+  bind(SHORT_LOOP);
+  addi(cnt2, cnt2, -1);
+  beqz(cnt2, SHORT_LAST);
+  bind(SHORT_LOOP_START);
+  (this->*str1_load_chr)(tmp2, Address(str1, 0), t0);
+  addi(str1, str1, str1_chr_size);
+  (this->*str2_load_chr)(t0, Address(str2, 0), t0);
+  addi(str2, str2, str2_chr_size);
+  bne(tmp1, cnt1, SHORT_LOOP_TAIL);
+  addi(cnt2, cnt2, -1);
+  beqz(cnt2, SHORT_LAST2);
+  (this->*str1_load_chr)(tmp1, Address(str1, 0), t0);
+  addi(str1, str1, str1_chr_size);
+  (this->*str2_load_chr)(cnt1, Address(str2, 0), t0);
+  addi(str2, str2, str2_chr_size);
+  beq(tmp2, t0, SHORT_LOOP);
+  subw(result, tmp2, t0);
+  j(DONE);
+  bind(SHORT_LOOP_TAIL);
+  subw(result, tmp1, cnt1);
+  j(DONE);
+  bind(SHORT_LAST2);
+  beq(tmp2, t0, DONE);
+  subw(result, tmp2, t0);
+
+  j(DONE);
+  bind(SHORT_LAST_INIT);
+  (this->*str2_load_chr)(cnt1, Address(str2, 0), t0);
+  addi(str2, str2, str2_chr_size);
+  bind(SHORT_LAST);
+  beq(tmp1, cnt1, DONE);
+  subw(result, tmp1, cnt1);
+
+  bind(DONE);
+
+  BLOCK_COMMENT("} string_compare");
+}
+
+// 6-argument overload matching AArch64 JDK 8u signature
+void MacroAssembler::string_compare(Register str1, Register str2,
+                                    Register cnt1, Register cnt2, Register result,
+                                    Register tmp1) {
+  Label LENGTH_DIFF, DONE, SHORT_LOOP, SHORT_STRING, NEXT_WORD, DIFFERENCE, MIN_READY;
+
+  assert_different_registers(str1, str2, cnt1, cnt2, result, tmp1, t0, t1);
+
+  BLOCK_COMMENT("string_compare (6-arg) {");
+
+  // Compute the minimum of the string lengths (in chars) and save difference in tmp1.
+  subw(tmp1, cnt1, cnt2);
+  bgt(cnt1, cnt2, MIN_READY);
+  mv(cnt2, cnt1);
+  bind(MIN_READY);
+
+  // A very short string (< 4 chars)
+  li(t0, 4);
+  blt(cnt2, t0, SHORT_STRING);
+
+  // Check if the strings start at the same location.
+  beq(str1, str2, LENGTH_DIFF);
+
+  // Compare 8-byte longwords (4 UTF-16 chars at a time)
+  {
+    subiw(cnt2, cnt2, 4); // The last longword is a special case
+    slli(cnt2, cnt2, 1);  // Convert remaining char count to byte offset
+    add(str1, str1, cnt2);
+    add(str2, str2, cnt2);
+    sub(cnt2, zr, cnt2);
+
+    bind(NEXT_WORD);
+    add(t0, str1, cnt2);
+    ld(result, Address(t0, 0));
+    add(t0, str2, cnt2);
+    ld(cnt1, Address(t0, 0));
+    addi(cnt2, cnt2, wordSize);
+    xorr(t1, result, cnt1);
+    bnez(t1, DIFFERENCE);
+    bltz(cnt2, NEXT_WORD);
+
+    // Last longword
+    ld(result, Address(str1, 0));
+    ld(cnt1, Address(str2, 0));
+    xorr(t1, result, cnt1);
+    beqz(t1, LENGTH_DIFF);
+
+    bind(DIFFERENCE);
+    ctzc_bit(cnt2, t1, false, t0, tmp1);
+    srl(result, result, cnt2);
+    andi(result, result, 0xFFFF);
+    srl(cnt1, cnt1, cnt2);
+    andi(cnt1, cnt1, 0xFFFF);
+    subw(result, result, cnt1);
+    j(DONE);
+  }
+
+  bind(SHORT_STRING);
+  beqz(cnt2, LENGTH_DIFF);
+
+  bind(SHORT_LOOP);
+  lhu(result, Address(str1, 0));
+  lhu(cnt1, Address(str2, 0));
+  addi(str1, str1, 2);
+  addi(str2, str2, 2);
+  subw(result, result, cnt1);
+  bnez(result, DONE);
+  subi(cnt2, cnt2, 1);
+  bnez(cnt2, SHORT_LOOP);
+
+  bind(LENGTH_DIFF);
+  mv(result, tmp1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_compare (6-arg)");
+}
+
+void MacroAssembler::arrays_equals(Register a1, Register a2, Register tmp3,
+                                   Register tmp4, Register tmp5, Register tmp6, Register result,
+                                   Register cnt1, int elem_size) {
+  Label DONE, SAME, NEXT_DWORD, SHORT, TAIL, TAIL2, IS_TMP5_ZR;
+  Register tmp1 = t0;
+  Register tmp2 = t1;
+  Register cnt2 = tmp2;  // cnt2 only used in array length compare
+  Register elem_per_word = tmp6;
+  int log_elem_size = exact_log2(elem_size);
+  int length_offset = arrayOopDesc::length_offset_in_bytes();
+  int base_offset   = arrayOopDesc::base_offset_in_bytes(elem_size == 2 ? T_CHAR : T_BYTE);
+
+  assert(elem_size == 1 || elem_size == 2, "must be char or byte");
+  assert_different_registers(a1, a2, result, cnt1, t0, t1, tmp3, tmp4, tmp5, tmp6);
+  li(elem_per_word, wordSize / elem_size);
+
+  BLOCK_COMMENT("arrays_equals {");
+
+  // if (a1 == a2), return true
+  beq(a1, a2, SAME);
+
+  mv(result, zr);
+  beqz(a1, DONE);
+  beqz(a2, DONE);
+  lwu(cnt1, Address(a1, length_offset));
+  lwu(cnt2, Address(a2, length_offset));
+  bne(cnt2, cnt1, DONE);
+  beqz(cnt1, SAME);
+
+  slli(tmp5, cnt1, 3 + log_elem_size);
+  sub(tmp5, zr, tmp5);
+  add(a1, a1, base_offset);
+  add(a2, a2, base_offset);
+  ld(tmp3, Address(a1, 0));
+  ld(tmp4, Address(a2, 0));
+  ble(cnt1, elem_per_word, SHORT); // short or same
+
+  // Main 16 byte comparison loop with 2 exits
+  bind(NEXT_DWORD); {
+    ld(tmp1, Address(a1, wordSize));
+    ld(tmp2, Address(a2, wordSize));
+    sub(cnt1, cnt1, 2 * wordSize / elem_size);
+    blez(cnt1, TAIL);
+    bne(tmp3, tmp4, DONE);
+    ld(tmp3, Address(a1, 2 * wordSize));
+    ld(tmp4, Address(a2, 2 * wordSize));
+    add(a1, a1, 2 * wordSize);
+    add(a2, a2, 2 * wordSize);
+    ble(cnt1, elem_per_word, TAIL2);
+  } beq(tmp1, tmp2, NEXT_DWORD);
+  j(DONE);
+
+  bind(TAIL);
+  xorr(tmp4, tmp3, tmp4);
+  xorr(tmp2, tmp1, tmp2);
+  sll(tmp2, tmp2, tmp5);
+  orr(tmp5, tmp4, tmp2);
+  j(IS_TMP5_ZR);
+
+  bind(TAIL2);
+  bne(tmp1, tmp2, DONE);
+
+  bind(SHORT);
+  xorr(tmp4, tmp3, tmp4);
+  sll(tmp5, tmp4, tmp5);
+
+  bind(IS_TMP5_ZR);
+  bnez(tmp5, DONE);
+
+  bind(SAME);
+  li(result, 1);
+  // That's it.
+  bind(DONE);
+
+  BLOCK_COMMENT("} arrays_equals");
+}
+
+// Compare char[] arrays aligned to 4 bytes (4-arg AArch64 JDK 8u compatible signature)
+void MacroAssembler::char_arrays_equals(Register ary1, Register ary2,
+                                        Register result, Register tmp1) {
+  Register cnt1 = t0;
+  Register cnt2 = t1;
+  Register tmp2 = t1;
+
+  Label SAME, DIFFER, NEXT, TAIL03, TAIL01;
+
+  int length_offset = arrayOopDesc::length_offset_in_bytes();
+  int base_offset   = arrayOopDesc::base_offset_in_bytes(T_CHAR);
+
+  assert_different_registers(ary1, ary2, result, tmp1, t0, t1);
+
+  BLOCK_COMMENT("char_arrays_equals {");
+
+  // different until proven equal
+  mv(result, zr);
+
+  // same array?
+  beq(ary1, ary2, SAME);
+
+  // ne if either null
+  beqz(ary1, DIFFER);
+  beqz(ary2, DIFFER);
+
+  // lengths ne?
+  lwu(cnt1, Address(ary1, length_offset));
+  lwu(cnt2, Address(ary2, length_offset));
+  bne(cnt1, cnt2, DIFFER);
+
+  addi(ary1, ary1, base_offset);
+  addi(ary2, ary2, base_offset);
+
+  subi(cnt1, cnt1, 4);
+  bltz(cnt1, TAIL03);
+
+  bind(NEXT);
+  ld(tmp1, Address(ary1, 0));
+  ld(tmp2, Address(ary2, 0));
+  addi(ary1, ary1, 8);
+  addi(ary2, ary2, 8);
+  subi(cnt1, cnt1, 4);
+  bne(tmp1, tmp2, DIFFER);
+  bgez(cnt1, NEXT);
+
+  bind(TAIL03);  // 0-3 chars left, cnt1 = #chars left - 4
+  andi(tmp1, cnt1, 0b10);
+  beqz(tmp1, TAIL01);
+  lwu(tmp1, Address(ary1, 0));
+  lwu(tmp2, Address(ary2, 0));
+  addi(ary1, ary1, 4);
+  addi(ary2, ary2, 4);
+  bne(tmp1, tmp2, DIFFER);
+
+  bind(TAIL01);  // 0-1 chars left
+  andi(tmp1, cnt1, 0b01);
+  beqz(tmp1, SAME);
+  lhu(tmp1, Address(ary1, 0));
+  lhu(tmp2, Address(ary2, 0));
+  bne(tmp1, tmp2, DIFFER);
+
+  bind(SAME);
+  li(result, 1);
+  bind(DIFFER);
+
+  BLOCK_COMMENT("} char_arrays_equals");
+}
+
+// Compare Strings
+// Note: In JDK 8u, StrEqualsNode passes cnt1 in chars (when elem_size == 2).
+// We convert cnt1 to byte count at entry when elem_size == 2.
+void MacroAssembler::string_equals(Register a1, Register a2,
+                                   Register result, Register cnt1, int elem_size) {
+  Label SAME, DONE, SHORT, NEXT_WORD;
+  Register tmp1 = t0;
+  Register tmp2 = t1;
+
+  assert(elem_size == 1 || elem_size == 2, "must be 2 or 1 byte");
+  assert_different_registers(a1, a2, result, cnt1, t0, t1);
+
+  BLOCK_COMMENT("string_equals {");
+
+  mv(result, zr);
+
+  if (elem_size == 2) {
+    // Convert char count to byte count for JDK 8u StrEqualsNode
+    slli(cnt1, cnt1, 1);
+  }
+
+  // Check for short strings, i.e. smaller than wordSize.
+  sub(cnt1, cnt1, wordSize);
+  bltz(cnt1, SHORT);
+
+  // Check if the strings start at the same location.
+  beq(a1, a2, SAME);
+
+  // Main 8 byte comparison loop.
+  bind(NEXT_WORD); {
+    ld(tmp1, Address(a1, 0));
+    add(a1, a1, wordSize);
+    ld(tmp2, Address(a2, 0));
+    add(a2, a2, wordSize);
+    sub(cnt1, cnt1, wordSize);
+    bne(tmp1, tmp2, DONE);
+  } bgtz(cnt1, NEXT_WORD);
+
+  // Last longword. In the case where length == 4 chars (8 bytes) we compare the
+  // same longword twice, but that's still faster than another conditional branch.
+  add(tmp1, a1, cnt1);
+  ld(tmp1, Address(tmp1, 0));
+  add(tmp2, a2, cnt1);
+  ld(tmp2, Address(tmp2, 0));
+  bne(tmp1, tmp2, DONE);
+  j(SAME);
+
+  bind(SHORT);
+  Label TAIL03, TAIL01;
+
+  // 0-7 bytes left.
+  andi(t0, cnt1, 4);
+  beqz(t0, TAIL03);
+  {
+    lwu(tmp1, Address(a1, 0));
+    add(a1, a1, 4);
+    lwu(tmp2, Address(a2, 0));
+    add(a2, a2, 4);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  bind(TAIL03);
+  // 0-3 bytes left.
+  andi(t0, cnt1, 2);
+  beqz(t0, TAIL01);
+  {
+    lhu(tmp1, Address(a1, 0));
+    add(a1, a1, 2);
+    lhu(tmp2, Address(a2, 0));
+    add(a2, a2, 2);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  bind(TAIL01);
+  if (elem_size == 1) { // Only needed when comparing 1-byte elements
+    // 0-1 bytes left.
+    andi(t0, cnt1, 1);
+    beqz(t0, SAME);
+    {
+      lbu(tmp1, Address(a1, 0));
+      lbu(tmp2, Address(a2, 0));
+      bne(tmp1, tmp2, DONE);
+    }
+  }
+
+  // Arrays are equal.
+  bind(SAME);
+  li(result, 1);
+
+  // That's it.
+  bind(DONE);
+  BLOCK_COMMENT("} string_equals");
+}
+
+// 5-argument Register overload matching AArch64 JDK 8u signature
+void MacroAssembler::string_equals(Register str1, Register str2,
+                                   Register cnt, Register result,
+                                   Register tmp1) {
+  string_equals(str1, str2, result, cnt, 2);
+}
+
+// Encode char[] to byte[] in ISO_8859_1 (or ASCII when ascii == true)
+// Scalar 64-bit SWAR fast path (4 chars / 8 bytes per iteration) + 1-char tail loop
+void MacroAssembler::encode_iso_array(Register src, Register dst,
+                                      Register len, Register result,
+                                      Register tmp1, Register tmp2,
+                                      Register tmp3, Register tmp4,
+                                      bool ascii) {
+  encode_iso_array(src, dst, len, result, tmp1, ascii);
+}
+
+void MacroAssembler::encode_iso_array(Register src, Register dst,
+                                      Register len, Register result,
+                                      Register tmp1, bool ascii) {
+  Label DONE, NEXT_4, LOOP_1, NEXT_1;
+
+  assert_different_registers(src, dst, len, result, tmp1, t0, t1);
+
+  BLOCK_COMMENT("encode_iso_array {");
+
+  mv(result, len); // Save initial len
+  blez(len, DONE);
+
+  if (!AvoidUnalignedAccesses) {
+    li(t0, 4);
+    blt(len, t0, LOOP_1);
+
+    uint64_t hi_mask = ascii ? UCONST64(0xff80ff80ff80ff80) : UCONST64(0xff00ff00ff00ff00);
+    li(t1, (int64_t)hi_mask);
+
+    bind(NEXT_4);
+    ld(tmp1, Address(src, 0));
+    andr(t0, tmp1, t1);
+    bnez(t0, LOOP_1); // Any char out of ISO-8859-1 / ASCII range -> handle in 1-char loop
+
+    sb(tmp1, Address(dst, 0));
+    srli(t0, tmp1, 16);
+    sb(t0, Address(dst, 1));
+    srli(t0, tmp1, 32);
+    sb(t0, Address(dst, 2));
+    srli(t0, tmp1, 48);
+    sb(t0, Address(dst, 3));
+
+    addi(src, src, 8);
+    addi(dst, dst, 4);
+    subi(len, len, 4);
+    li(t0, 4);
+    bge(len, t0, NEXT_4);
+  }
+
+  bind(LOOP_1);
+  blez(len, DONE);
+
+  bind(NEXT_1);
+  lhu(tmp1, Address(src, 0));
+  srli(t0, tmp1, ascii ? 7 : 8);
+  bnez(t0, DONE);
+  sb(tmp1, Address(dst, 0));
+  addi(src, src, 2);
+  addi(dst, dst, 1);
+  subi(len, len, 1);
+  bgtz(len, NEXT_1);
+
+  bind(DONE);
+  subw(result, result, len); // Return index where we stopped
+
+  BLOCK_COMMENT("} encode_iso_array");
 }
 
 #ifdef COMPILER2
@@ -3244,6 +4757,7 @@ void MacroAssembler::minmax_FD(FloatRegister dst, FloatRegister src1, FloatRegis
 
   bind(Done);
 }
+#endif // COMPILER2
 
 void MacroAssembler::mul_add(Register out, Register in, Register offset,
                              Register len, Register k, Register tmp) {
@@ -3639,4 +5153,3 @@ void MacroAssembler::multiply_to_len(Register x, Register xlen, Register y, Regi
 
   bind(L_done);
 }
-#endif // COMPILER2

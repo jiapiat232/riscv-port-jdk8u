@@ -151,6 +151,17 @@ public:
   virtual uint ideal_reg() const { return Op_RegL; }
 };
 
+//-------------------------------UMulHiLNode-----------------------------------
+// Upper 64 bits of an unsigned 64 bit by 64 bit multiply
+class UMulHiLNode : public Node {
+public:
+  UMulHiLNode( Node *in1, Node *in2 ) : Node(0,in1,in2) {}
+  virtual int Opcode() const;
+  virtual const Type *Value( PhaseTransform *phase ) const;
+  const Type *bottom_type() const { return TypeLong::LONG; }
+  virtual uint ideal_reg() const { return Op_RegL; }
+};
+
 //------------------------------AndINode---------------------------------------
 // Logically AND 2 integers.  Included with the MUL nodes because it inherits
 // all the behavior of multiplication on a ring.
@@ -261,6 +272,33 @@ public:
   virtual const Type *Value( PhaseTransform *phase ) const;
   const Type *bottom_type() const { return TypeLong::LONG; }
   virtual uint ideal_reg() const { return Op_RegL; }
+};
+
+//------------------------------RotateLeftNode---------------------------------
+// RotateLeftI and RotateLeftL
+class RotateLeftNode : public TypeNode {
+public:
+  RotateLeftNode(Node* in1, Node* in2, const Type* t) : TypeNode(t, 3) {
+    init_req(1, in1);
+    init_req(2, in2);
+  }
+  virtual int Opcode() const;
+  virtual Node* Identity(PhaseTransform* phase);
+  virtual Node* Ideal(PhaseGVN* phase, bool can_reshape);
+  virtual const Type* Value(PhaseTransform* phase) const;
+};
+
+//------------------------------RotateRightNode--------------------------------
+// RotateRightI and RotateRightL
+class RotateRightNode : public TypeNode {
+public:
+  RotateRightNode(Node* in1, Node* in2, const Type* t) : TypeNode(t, 3) {
+    init_req(1, in1);
+    init_req(2, in2);
+  }
+  virtual int Opcode() const;
+  virtual Node* Identity(PhaseTransform* phase);
+  virtual const Type* Value(PhaseTransform* phase) const;
 };
 
 #endif // SHARE_VM_OPTO_MULNODE_HPP

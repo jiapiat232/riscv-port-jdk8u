@@ -2220,7 +2220,26 @@ void LIR_Assembler::negate(LIR_Opr left, LIR_Opr dest) {
 }
 
 void LIR_Assembler::leal(LIR_Opr addr, LIR_Opr dest) {
-  __ la(dest->as_register_lo(), as_Address(addr->as_address_ptr()));
+  LIR_Address* adr = addr->as_address_ptr();
+  Register dst = dest->as_pointer_register();
+
+  assert_different_registers(dst, t0);
+  if (adr->base()->is_valid() && dst == adr->base()->as_pointer_register() && (!adr->index()->is_cpu_register())) {
+    int scale = adr->scale();
+    intptr_t offset = adr->disp();
+    LIR_Opr index_op = adr->index();
+    if (index_op->is_constant()) {
+      offset += ((intptr_t)index_op->as_constant_ptr()->as_jint()) << scale;
+    }
+
+    if (!Assembler::is_simm12(offset)) {
+      __ la(t0, as_Address(adr));
+      __ mv(dst, t0);
+      return;
+    }
+  }
+
+  __ la(dst, as_Address(adr));
 }
 
 void LIR_Assembler::rt_call(LIR_Opr result, address dest, const LIR_OprList* args, LIR_Opr tmp, CodeEmitInfo* info) {

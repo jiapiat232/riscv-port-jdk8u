@@ -26,6 +26,7 @@
 #include "memory/allocation.inline.hpp"
 #include "opto/addnode.hpp"
 #include "opto/connode.hpp"
+#include "opto/matcher.hpp"
 #include "opto/memnode.hpp"
 #include "opto/mulnode.hpp"
 #include "opto/phaseX.hpp"
@@ -380,21 +381,29 @@ const Type *MulDNode::mul_ring(const Type *t0, const Type *t1) const {
 
 //=============================================================================
 //------------------------------Value------------------------------------------
-const Type *MulHiLNode::Value( PhaseTransform *phase ) const {
+static const Type* MulHiValue(const Node* n, PhaseTransform* phase) {
   // Either input is TOP ==> the result is TOP
-  const Type *t1 = phase->type( in(1) );
-  const Type *t2 = phase->type( in(2) );
+  const Type *t1 = phase->type( n->in(1) );
+  const Type *t2 = phase->type( n->in(2) );
   if( t1 == Type::TOP ) return Type::TOP;
   if( t2 == Type::TOP ) return Type::TOP;
 
   // Either input is BOTTOM ==> the result is the local BOTTOM
-  const Type *bot = bottom_type();
+  const Type *bot = n->bottom_type();
   if( (t1 == bot) || (t2 == bot) ||
       (t1 == Type::BOTTOM) || (t2 == Type::BOTTOM) )
     return bot;
 
   // It is not worth trying to constant fold this stuff!
   return TypeLong::LONG;
+}
+
+const Type *MulHiLNode::Value( PhaseTransform *phase ) const {
+  return MulHiValue(this, phase);
+}
+
+const Type *UMulHiLNode::Value( PhaseTransform *phase ) const {
+  return MulHiValue(this, phase);
 }
 
 //=============================================================================
@@ -1353,4 +1362,113 @@ const Type *URShiftLNode::Value( PhaseTransform *phase ) const {
   }
 
   return TypeLong::LONG;                // Give up
+}
+
+Node* RotateLeftNode::Identity(PhaseTransform* phase) {
+  const TypeInt* t2 = phase->type(in(2))->isa_int();
+  if (t2 && t2->is_con()) {
+    if (bottom_type()->isa_int()) {
+      // Rotating by a multiple of 32 does nothing
+      return ((t2->get_con() & 31) == 0) ? in(1) : this;
+    } else {
+      assert(bottom_type()->isa_long(), "Must be RotateLeftL");
+      // Rotating by a multiple of 64 does nothing
+      return ((t2->get_con() & 63) == 0) ? in(1) : this;
+    }
+  }
+  return this;
+}
+
+const Type* RotateLeftNode::Value(PhaseTransform* phase) const {
+  const Type* t1 = phase->type(in(1));
+  const Type* t2 = phase->type(in(2));
+  // Either input is TOP ==> the result is TOP
+  if (t1 == Type::TOP || t2 == Type::TOP) {
+    return Type::TOP;
+  }
+  if (bottom_type()->isa_int()) {
+    const TypeInt* r1 = t1->is_int();
+    const TypeInt* r2 = t2->is_int();
+    if (r1->is_con() && r2->is_con()) {
+      uint in1 = r1->get_con();
+      uint shift = r2->get_con() & 31;
+      if (shift == 0) return r1;
+      return TypeInt::make((in1 << shift) | (in1 >> (32 - shift)));
+    }
+    return TypeInt::INT;
+  } else {
+    assert(bottom_type()->isa_long(), "Must be RotateLeftL");
+    const TypeLong* r1 = t1->is_long();
+    const TypeInt*  r2 = t2->is_int();
+    if (r1->is_con() && r2->is_con()) {
+      julong in1 = r1->get_con();
+      uint shift = r2->get_con() & 63;
+      if (shift == 0) return r1;
+      return TypeLong::make((in1 << shift) | (in1 >> (64 - shift)));
+    }
+    return TypeLong::LONG;
+  }
+}
+
+Node* RotateLeftNode::Ideal(PhaseGVN* phase, bool can_reshape) {
+  const TypeInt* t2 = phase->type(in(2))->isa_int();
+  if ((t2 && t2->is_con()) &&
+      !Matcher::match_rule_supported(Op_RotateLeft) &&
+      Matcher::match_rule_supported(Op_RotateRight)) {
+    if (bottom_type()->isa_int()) {
+      int rshift = 32 - (t2->get_con() & 31);
+      return new (phase->C) RotateRightNode(in(1), phase->intcon(rshift), TypeInt::INT);
+    } else {
+      assert(bottom_type()->isa_long(), "Must be RotateLeftL");
+      int rshift = 64 - (t2->get_con() & 63);
+      return new (phase->C) RotateRightNode(in(1), phase->intcon(rshift), TypeLong::LONG);
+    }
+  }
+  return NULL;
+}
+
+Node* RotateRightNode::Identity(PhaseTransform* phase) {
+  const TypeInt* t2 = phase->type(in(2))->isa_int();
+  if (t2 && t2->is_con()) {
+    if (bottom_type()->isa_int()) {
+      // Rotating by a multiple of 32 does nothing
+      return ((t2->get_con() & 31) == 0) ? in(1) : this;
+    } else {
+      assert(bottom_type()->isa_long(), "Must be RotateRightL");
+      // Rotating by a multiple of 64 does nothing
+      return ((t2->get_con() & 63) == 0) ? in(1) : this;
+    }
+  }
+  return this;
+}
+
+const Type* RotateRightNode::Value(PhaseTransform* phase) const {
+  const Type* t1 = phase->type(in(1));
+  const Type* t2 = phase->type(in(2));
+  // Either input is TOP ==> the result is TOP
+  if (t1 == Type::TOP || t2 == Type::TOP) {
+    return Type::TOP;
+  }
+  if (bottom_type()->isa_int()) {
+    const TypeInt* r1 = t1->is_int();
+    const TypeInt* r2 = t2->is_int();
+    if (r1->is_con() && r2->is_con()) {
+      uint in1 = r1->get_con();
+      uint shift = r2->get_con() & 31;
+      if (shift == 0) return r1;
+      return TypeInt::make((in1 >> shift) | (in1 << (32 - shift)));
+    }
+    return TypeInt::INT;
+  } else {
+    assert(bottom_type()->isa_long(), "Must be RotateRightL");
+    const TypeLong* r1 = t1->is_long();
+    const TypeInt*  r2 = t2->is_int();
+    if (r1->is_con() && r2->is_con()) {
+      julong in1 = r1->get_con();
+      uint shift = r2->get_con() & 63;
+      if (shift == 0) return r1;
+      return TypeLong::make((in1 >> shift) | (in1 << (64 - shift)));
+    }
+    return TypeLong::LONG;
+  }
 }

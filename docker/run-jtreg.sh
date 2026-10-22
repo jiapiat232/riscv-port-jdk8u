@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-export PATH="$HOME/.docker/bin:/usr/local/bin:$PATH"
+export PATH="$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/local/bin:$PATH"
 IMAGE_NAME="jdk8u-riscv-builder:latest"
 DEBUG_LEVEL="${DEBUG_LEVEL:-fastdebug}"
 CONF_NAME="linux-riscv64-normal-server-${DEBUG_LEVEL}"
@@ -58,7 +58,7 @@ for dir in "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/bin" \
 done
 
 echo "==> Running jtreg inside container (CONF=${CONF_NAME})..."
-docker run --rm \
+docker run --rm --init \
   -v "${REPO_ROOT}:/workspace" \
   -w /workspace \
   "${IMAGE_NAME}" \
@@ -94,6 +94,7 @@ docker run --rm \
       -v:summary,fail,error \
       -ignore:quiet \
       -vmoption:-Xmx512m \
+      -vmoption:-XX:ErrorFile=/workspace/build/hs_err_pid%p.log \
       "$@"
     JTREG_EXIT=$?
     cp -rf "${WORK_DIR}"/* "${HOST_WORK_DIR}"/ 2>/dev/null || true

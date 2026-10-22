@@ -579,6 +579,96 @@ class Assembler : public AbstractAssembler {
   void fclass_d(Register rd, FloatRegister rs1) { emit_int32(encode_r_fp_to_gpr(0b1110001, fnoreg, rs1, 0b001, rd, OP_FP)); }
 
   // -------------------------------------------------------------
+  // RV64Zba Standard Extension (Address Generation Instructions)
+  // -------------------------------------------------------------
+  void add_uw(Register rd, Register rs1, Register rs2)    { emit_int32(encode_r(0b0000100, rs2, rs1, 0b000, rd, OP_32)); }
+  void sh1add(Register rd, Register rs1, Register rs2)    { emit_int32(encode_r(0b0010000, rs2, rs1, 0b010, rd, OP)); }
+  void sh2add(Register rd, Register rs1, Register rs2)    { emit_int32(encode_r(0b0010000, rs2, rs1, 0b100, rd, OP)); }
+  void sh3add(Register rd, Register rs1, Register rs2)    { emit_int32(encode_r(0b0010000, rs2, rs1, 0b110, rd, OP)); }
+  void sh1add_uw(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0010000, rs2, rs1, 0b010, rd, OP_32)); }
+  void sh2add_uw(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0010000, rs2, rs1, 0b100, rd, OP_32)); }
+  void sh3add_uw(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0010000, rs2, rs1, 0b110, rd, OP_32)); }
+  void slli_uw(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 64, "shamt out of range");
+    emit_int32((0b000010 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM_32);
+  }
+
+  // -------------------------------------------------------------
+  // RV64Zbb Standard Extension (Basic Bit-Manipulation)
+  // -------------------------------------------------------------
+  void andn(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0100000, rs2, rs1, 0b111, rd, OP)); }
+  void orn(Register rd, Register rs1, Register rs2)       { emit_int32(encode_r(0b0100000, rs2, rs1, 0b110, rd, OP)); }
+  void xnor(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0100000, rs2, rs1, 0b100, rd, OP)); }
+
+  void clz(Register rd, Register rs1)                     { emit_int32(encode_i(0b011000000000, rs1, 0b001, rd, OP_IMM)); }
+  void clzw(Register rd, Register rs1)                    { emit_int32(encode_i(0b011000000000, rs1, 0b001, rd, OP_IMM_32)); }
+  void ctz(Register rd, Register rs1)                     { emit_int32(encode_i(0b011000000001, rs1, 0b001, rd, OP_IMM)); }
+  void ctzw(Register rd, Register rs1)                    { emit_int32(encode_i(0b011000000001, rs1, 0b001, rd, OP_IMM_32)); }
+  void cpop(Register rd, Register rs1)                    { emit_int32(encode_i(0b011000000010, rs1, 0b001, rd, OP_IMM)); }
+  void cpopw(Register rd, Register rs1)                   { emit_int32(encode_i(0b011000000010, rs1, 0b001, rd, OP_IMM_32)); }
+
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+  void min(Register rd, Register rs1, Register rs2)       { emit_int32(encode_r(0b0000101, rs2, rs1, 0b100, rd, OP)); }
+  void max(Register rd, Register rs1, Register rs2)       { emit_int32(encode_r(0b0000101, rs2, rs1, 0b110, rd, OP)); }
+  void minu(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0000101, rs2, rs1, 0b101, rd, OP)); }
+  void maxu(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0000101, rs2, rs1, 0b111, rd, OP)); }
+
+  void sext_b(Register rd, Register rs1)                  { emit_int32(encode_i(0b011000000100, rs1, 0b001, rd, OP_IMM)); }
+  void sext_h(Register rd, Register rs1)                  { emit_int32(encode_i(0b011000000101, rs1, 0b001, rd, OP_IMM)); }
+  void zext_h(Register rd, Register rs1)                  { emit_int32(encode_i(0b000010000000, rs1, 0b100, rd, OP_32)); }
+
+  void rol(Register rd, Register rs1, Register rs2)       { emit_int32(encode_r(0b0110000, rs2, rs1, 0b001, rd, OP)); }
+  void rolw(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0110000, rs2, rs1, 0b001, rd, OP_32)); }
+  void ror(Register rd, Register rs1, Register rs2)       { emit_int32(encode_r(0b0110000, rs2, rs1, 0b101, rd, OP)); }
+  void rorw(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0110000, rs2, rs1, 0b101, rd, OP_32)); }
+  void rori(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 64, "shamt out of range");
+    emit_int32((0b011000 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b101 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
+  }
+  void roriw(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 32, "shamt out of range");
+    emit_int32((0b0110000 << 25) | ((shamt & 0x1f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b101 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM_32);
+  }
+
+  void orc_b(Register rd, Register rs1)                   { emit_int32(encode_i(0b001010000111, rs1, 0b101, rd, OP_IMM)); }
+  void rev8(Register rd, Register rs1)                    { emit_int32(encode_i(0b011010111000, rs1, 0b101, rd, OP_IMM)); }
+
+  // -------------------------------------------------------------
+  // RV64Zbs Standard Extension (Single-Bit Instructions)
+  // -------------------------------------------------------------
+  void bclr(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0100100, rs2, rs1, 0b001, rd, OP)); }
+  void bclri(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 64, "shamt out of range");
+    emit_int32((0b010010 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
+  }
+  void bext(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0100100, rs2, rs1, 0b101, rd, OP)); }
+  void bexti(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 64, "shamt out of range");
+    emit_int32((0b010010 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b101 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
+  }
+  void binv(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0110100, rs2, rs1, 0b001, rd, OP)); }
+  void binvi(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 64, "shamt out of range");
+    emit_int32((0b011010 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
+  }
+  void bset(Register rd, Register rs1, Register rs2)      { emit_int32(encode_r(0b0010100, rs2, rs1, 0b001, rd, OP)); }
+  void bseti(Register rd, Register rs1, uint32_t shamt) {
+    assert(shamt < 64, "shamt out of range");
+    emit_int32((0b001010 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
+  }
+
+  // -------------------------------------------------------------
+  // RV64Zicond Standard Extension (Integer Conditional Operations)
+  // -------------------------------------------------------------
+  void czero_eqz(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0000111, rs2, rs1, 0b101, rd, OP)); }
+  void czero_nez(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0000111, rs2, rs1, 0b111, rd, OP)); }
+
+  // -------------------------------------------------------------
   // Standard Pseudo Instructions
   // -------------------------------------------------------------
   void nop()                           { addi(zr, zr, 0); }
@@ -588,7 +678,14 @@ class Assembler : public AbstractAssembler {
   void negw(Register rd, Register rs)  { subw(rd, zr, rs); }
   void sext_w(Register rd, Register rs) { addiw(rd, rs, 0); }
   void zext_b(Register rd, Register rs) { andi(rd, rs, 0xff); }
-  void zext_w(Register rd, Register rs) { slli(rd, rs, 32); srli(rd, rd, 32); }
+  void zext_w(Register rd, Register rs) {
+    if (UseZba) {
+      add_uw(rd, rs, zr);
+    } else {
+      slli(rd, rs, 32);
+      srli(rd, rd, 32);
+    }
+  }
   void seqz(Register rd, Register rs)   { sltiu(rd, rs, 1); }
   void snez(Register rd, Register rs)   { sltu(rd, zr, rs); }
   void sltz(Register rd, Register rs)   { slt(rd, rs, zr); }

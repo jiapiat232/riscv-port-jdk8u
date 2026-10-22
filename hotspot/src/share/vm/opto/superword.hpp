@@ -439,6 +439,7 @@ class SuperWord : public ResourceObj {
   // Is the use of d1 in u1 at the same operand position as d2 in u2?
   bool opnd_positions_match(Node* d1, Node* u1, Node* d2, Node* u2);
   void init();
+  bool vectors_should_be_aligned() { return !Matcher::misaligned_vectors_ok() || AlignVector; }
 
   // print methods
   void print_packset();
@@ -479,13 +480,23 @@ class SWPointer VALUE_OBJ_CLASS_SPEC {
   bool scaled_iv(Node* n);
   // Match: offset is (k [+/- invariant])
   bool offset_plus_k(Node* n, bool negate = false);
+  bool maybe_add_to_offset(jint k) {
+    // Watch out for overflow: check if accumulating offset traces in a
+    // long variable results in a value that fits in an int.
+    jlong l = ((jlong)_offset) + k;
+    if (l != (jint)l) {
+      return false;
+    }
+    _offset = (jint)l;
+    return true;
+  }
 
  public:
   enum CMP {
     Less          = 1,
     Greater       = 2,
-    Equal         = 4,
     NotEqual      = (Less | Greater),
+    Equal         = 4,
     NotComparable = (Less | Greater | Equal)
   };
 
@@ -513,8 +524,8 @@ class SWPointer VALUE_OBJ_CLASS_SPEC {
         _scale == q._scale   &&
         _invar == q._invar   &&
         _negate_invar == q._negate_invar) {
-      bool overlap = q._offset <   _offset +   memory_size() &&
-                       _offset < q._offset + q.memory_size();
+      bool overlap = q._offset < (jlong)_offset +   memory_size() &&
+                       _offset < (jlong)q._offset + q.memory_size();
       return overlap ? Equal : (_offset < q._offset ? Less : Greater);
     } else {
       return NotComparable;

@@ -336,6 +336,17 @@ public:
   virtual uint ideal_reg() const { return Op_RegI; }
 };
 
+//------------------------------AbsLNode---------------------------------------
+// Absolute value a long.  Since a naive graph involves control flow, we
+// "match" it in the ideal world (so the control flow can be removed).
+class AbsLNode : public AbsNode {
+public:
+  AbsLNode( Node *in1 ) : AbsNode(in1) {}
+  virtual int Opcode() const;
+  const Type *bottom_type() const { return TypeLong::LONG; }
+  virtual uint ideal_reg() const { return Op_RegL; }
+};
+
 //------------------------------AbsFNode---------------------------------------
 // Absolute value a float, a common float-point idiom with a cheap hardware
 // implemention on most chips.  Since a naive graph involves control flow, we
@@ -567,6 +578,31 @@ public:
   virtual int Opcode() const;
   const Type *bottom_type() const { return TypeInt::SHORT; }
   virtual uint ideal_reg() const { return Op_RegI; }
+};
+
+//------------------------------CopySignDNode----------------------------------
+class CopySignDNode : public Node {
+public:
+  CopySignDNode(Node* in1, Node* in2, Node* in3) : Node(0, in1, in2, in3) {}
+  CopySignDNode(Node* in1, Node* in2) : Node(0, in1, in2) {}
+  static CopySignDNode* make(Compile* C, PhaseGVN& gvn, Node* in1, Node* in2) {
+    return new (C) CopySignDNode(in1, in2, gvn.makecon(TypeD::ZERO));
+  }
+  static CopySignDNode* make(PhaseGVN& gvn, Node* in1, Node* in2) {
+    return new (gvn.C) CopySignDNode(in1, in2, gvn.makecon(TypeD::ZERO));
+  }
+  virtual int Opcode() const;
+  const Type* bottom_type() const { return Type::DOUBLE; }
+  virtual uint ideal_reg() const { return Op_RegD; }
+};
+
+//------------------------------CopySignFNode----------------------------------
+class CopySignFNode : public Node {
+public:
+  CopySignFNode(Node* in1, Node* in2) : Node(0, in1, in2) {}
+  virtual int Opcode() const;
+  const Type* bottom_type() const { return Type::FLOAT; }
+  virtual uint ideal_reg() const { return Op_RegF; }
 };
 
 #endif // SHARE_VM_OPTO_SUBNODE_HPP
