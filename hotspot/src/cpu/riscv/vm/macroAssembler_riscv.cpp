@@ -2867,9 +2867,11 @@ void MacroAssembler::verify_oop_addr(Address addr, const char* s) {
 }
 #endif
 
+#ifdef ASSERT
 bool AbstractAssembler::pd_check_instruction_mark() {
   return false;
 }
+#endif
 
 void MacroAssembler::mov_metadata(Register dst, Metadata* obj) {
   int oop_index;

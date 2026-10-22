@@ -30,6 +30,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <limits.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 #include "childproc.h"
 
@@ -77,9 +80,65 @@ isAsciiDigit(char c)
 int
 closeDescriptors(void)
 {
+    int from_fd = FAIL_FILENO + 1;
+
+#ifdef __linux__
+    /* In a multi-threaded JVM after fork()/vfork(), calling opendir() and
+     * closedir() is NOT async-signal-safe because glibc's opendir/closedir
+     * call malloc()/free() and can deadlock if another thread held the heap
+     * arena lock at fork time.
+     * First try the close_range(2) syscall (Linux 5.9+); if unavailable,
+     * iterate /proc/self/fd via open() + SYS_getdents64 using a stack buffer. */
+#ifndef __NR_close_range
+#define __NR_close_range 436
+#endif
+    if (syscall(__NR_close_range, (unsigned int)from_fd, ~0U, 0U) == 0) {
+        return 1;
+    }
+
+    {
+        struct linux_dirent64_raw {
+            unsigned long long d_ino;
+            long long          d_off;
+            unsigned short     d_reclen;
+            unsigned char      d_type;
+            char               d_name[1];
+        };
+        char buf[4096];
+        int dirfd;
+        long nread;
+
+        close(from_fd);          /* for possible use by open() */
+        close(from_fd + 1);      /* another one for good luck */
+
+        dirfd = open(FD_DIR, O_RDONLY | O_DIRECTORY);
+        if (dirfd == -1) {
+            return 0;
+        }
+        while ((nread = syscall(SYS_getdents64, dirfd, buf, sizeof(buf))) > 0) {
+            long bpos;
+            for (bpos = 0; bpos < nread; ) {
+                struct linux_dirent64_raw *d = (struct linux_dirent64_raw *)(buf + bpos);
+                if (isAsciiDigit(d->d_name[0])) {
+                    int fd = 0;
+                    const char *s = d->d_name;
+                    while (isAsciiDigit(*s)) {
+                        fd = fd * 10 + (*s - '0');
+                        s++;
+                    }
+                    if (*s == '\0' && fd >= from_fd + 2 && fd != dirfd) {
+                        close(fd);
+                    }
+                }
+                bpos += d->d_reclen;
+            }
+        }
+        close(dirfd);
+        return 1;
+    }
+#else
     DIR *dp;
     struct dirent64 *dirp;
-    int from_fd = FAIL_FILENO + 1;
 
     /* We're trying to close all file descriptors, but opendir() might
      * itself be implemented using a file descriptor, and we certainly
@@ -113,6 +172,7 @@ closeDescriptors(void)
     closedir(dp);
 
     return 1;
+#endif
 }
 
 int

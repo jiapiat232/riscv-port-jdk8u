@@ -58,8 +58,10 @@ class Address VALUE_OBJ_CLASS_SPEC {
   Address() : _mode(no_mode), _base(noreg), _offset(0), _target(NULL), _rspec() {}
   Address(Register base, int32_t offset = 0)
     : _mode(base_plus_offset), _base(base), _offset(offset), _target(NULL), _rspec() {}
+#ifdef ASSERT
   Address(Register base, ByteSize disp)
     : _mode(base_plus_offset), _base(base), _offset(in_bytes(disp)), _target(NULL), _rspec() {}
+#endif
   Address(address target, const RelocationHolder& rspec)
     : _mode(literal), _base(noreg), _offset(0), _target(target), _rspec(rspec) {}
   Address(address target, relocInfo::relocType rtype = relocInfo::external_word_type);

@@ -21,12 +21,18 @@ case "${DEBUG_LEVEL}" in
   *)         HOTSPOT_SUBDIR="${DEBUG_LEVEL}" ;;
 esac
 
-# Sync latest libjvm.so into j2sdk-image and j2re-image
+# Sync latest libjvm.so and libjava.so into j2sdk-image and j2re-image
 if [ -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" ]; then
   cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" \
         "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/riscv64/server/libjvm.so"
   cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" \
         "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/riscv64/server/libjvm.so"
+fi
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/riscv64/libjava.so"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/riscv64/libjava.so"
 fi
 
 # Ensure clean QEMU guest sysroot with only /lib symlink (no /bin shadow)
@@ -58,6 +64,8 @@ docker run --rm \
   "${IMAGE_NAME}" \
   bash -c '
     set -euo pipefail
+    ln -sf /usr/bin/riscv64-linux-gnu-gcc /usr/bin/gcc
+    ln -sf /usr/bin/riscv64-linux-gnu-g++ /usr/bin/g++
     export JT_JAVA="/usr/lib/jvm/java-8-openjdk-arm64/bin/java"
     COMPILE_JDK="/usr/lib/jvm/java-8-openjdk-arm64"
     TEST_JDK="/workspace/build/'"${CONF_NAME}"'/images/j2sdk-image"

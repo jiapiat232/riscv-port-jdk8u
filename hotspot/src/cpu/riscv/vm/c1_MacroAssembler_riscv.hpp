@@ -109,7 +109,7 @@ using MacroAssembler::null_check;
   void set_rsp_offset(int n) { _rsp_offset = n; }
 
   void invalidate_registers(bool inv_x10, bool inv_x9, bool inv_x12, bool inv_x13, bool inv_x14, bool inv_x15) PRODUCT_RETURN;
-  void invalidate_done() PRODUCT_RETURN {}
+  void invalidate_done() {}
 
   // This platform only uses signal-based null checks. The Label is not needed.
   void null_check(Register r, Label *Lnull = NULL) { MacroAssembler::null_check(r); }
