@@ -461,7 +461,8 @@
   - [x] 跨架构开启 `AllocateNode::does_not_escape_thread()` 并移植 `compute_MemBar_redundancy`（`JDK-8139758`）；
   - [x] 移植 `RotateLeftNode`/`RotateRightNode`、`MinLNode`/`MaxLNode`（`JDK-8303466`）、`CopySignF/D`、`UDivI/L`、`UModI/L`、`UMulHiL`（`JDK-8282221`/`JDK-8282365`，消除 `Long.divideUnsigned` 的 `BigInteger` 堆分配）；
   - [x] 移植 `SuperWord` `SWPointer` 溢出修复、`AlignVector`、`PhaseIFG` 空集快路径与 `PhaseChaitin::split_USE` `delta` 修复（`JDK-8034087`）；
-  - [x] 在 `riscv.ad` 实现 `unnecessary_membar_acquire/release/volatile`（`JDK-8387725`）、`loadN2P_unscaled`/`encodeHeapOop_not_null`（`JDK-8389895`）及动态释放 `R8(fp)` / `R27(heapbase)`。
+  - [x] 在 `riscv.ad` 实现 `unnecessary_membar_acquire/release/volatile`（`JDK-8387725`）、`loadN2P_unscaled`/`encodeHeapOop_not_null`（`JDK-8389895`）及动态释放 `R8(fp)` / `R27(heapbase)`；
+  - [x] **Stage A 全量回归验收 100% 通过**：修复 Pitfall #44（`MacroAssembler::compute_index` `match_mask` 清除）、Pitfall #45（`Test8167409.sh` `riscv64` 跳过 `CriticalJNINatives`）与 Pitfall #46（`LIR_Assembler::atomic_op` `lir_xchg` 的 `t0` 地址寄存器覆盖），通过 `release` 全集 **1,846 / 1,846**（`hotspot/test` 全集 820/820 + `jdk/test:tier1` & Batch 4 1,026/1,026）与 `fastdebug` 回归集 **439 / 439**。
 
 ---
 

@@ -3212,23 +3212,27 @@ void MacroAssembler::ctzc_bit(Register Rd, Register Rs, bool isLL, Register tmp1
 
 // Compute index by trailing zeros
 void MacroAssembler::compute_index(Register haystack, Register trailing_zeros, Register match_mask,
-                                   Register result, Register char_tmp, Register tmp,
+                                   Register result, Register ch2, Register tmp,
                                    bool haystack_isL) {
-  Label L_LOOP, DONE;
-  ctzc_bit(trailing_zeros, match_mask, haystack_isL, char_tmp, tmp);
-  srli(trailing_zeros, trailing_zeros, haystack_isL ? 3 : 4);
-  add(result, result, trailing_zeros);
+  int haystack_chr_shift = haystack_isL ? 0 : 1;
+  srl(match_mask, match_mask, trailing_zeros);
+  srli(match_mask, match_mask, 1);
+  srli(tmp, trailing_zeros, LogBitsPerByte);
+  if (!haystack_isL) andi(tmp, tmp, 0xE);
+  add(haystack, haystack, tmp);
+  ld(ch2, Address(haystack));
+  if (!haystack_isL) srli(tmp, tmp, haystack_chr_shift);
+  add(result, result, tmp);
 }
 
 // Zero byte/halfword detection using SWAR
 void MacroAssembler::compute_match_mask(Register src, Register pattern, Register match_mask,
                                         Register mask1, Register mask2) {
-  assert_different_registers(src, match_mask);
-  xorr(match_mask, src, pattern);
-  sub(src, match_mask, mask1);
-  orr(match_mask, match_mask, mask2);
-  notr(match_mask, match_mask);
-  andr(match_mask, src, match_mask);
+  xorr(src, pattern, src);
+  sub(match_mask, src, mask1);
+  orr(src, src, mask2);
+  notr(src, src);
+  andr(match_mask, match_mask, src);
 }
 
 /**

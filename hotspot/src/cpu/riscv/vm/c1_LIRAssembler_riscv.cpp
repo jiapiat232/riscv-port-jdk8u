@@ -2363,14 +2363,15 @@ void LIR_Assembler::atomic_op(LIR_Code code, LIR_Opr src, LIR_Opr data, LIR_Opr 
       RegisterOrConstant inc;
       Register tmp = as_reg(tmp_op);
       Register dst = as_reg(dest);
+      assert_different_registers(dst, addr.base(), tmp);
+      __ la(tmp, addr);
       if (data->is_constant()) {
         inc = RegisterOrConstant(as_long(data));
-        assert_different_registers(dst, addr.base(), tmp, t0);
+        assert_different_registers(dst, tmp, t0);
       } else {
         inc = RegisterOrConstant(as_reg(data));
-        assert_different_registers(inc.as_register(), dst, addr.base(), tmp, t0);
+        assert_different_registers(inc.as_register(), dst, tmp, t0);
       }
-      __ la(tmp, addr);
       (_masm->*add)(dst, inc, tmp);
       break;
     }
@@ -2378,12 +2379,13 @@ void LIR_Assembler::atomic_op(LIR_Code code, LIR_Opr src, LIR_Opr data, LIR_Opr 
       Register tmp = tmp_op->as_register();
       Register obj = as_reg(data);
       Register dst = as_reg(dest);
+      assert_different_registers(obj, addr.base(), tmp, t1, dst);
+      __ la(tmp, addr);
       if (is_oop && UseCompressedOops) {
         __ encode_heap_oop(t0, obj);
         obj = t0;
       }
-      assert_different_registers(obj, addr.base(), tmp, t1, dst);
-      __ la(tmp, addr);
+      assert_different_registers(obj, tmp, t1, dst);
       (_masm->*xchg)(dst, obj, tmp);
       if (is_oop && UseCompressedOops) {
         __ decode_heap_oop(dst);

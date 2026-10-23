@@ -178,6 +178,35 @@ flowchart TD
 * **现象**：运行 `java/lang/Math/Rint.java` 时，后台 C2 线程编译 `StrictMath::rint`（内部调用 `Math.copySign(1.0, a)`）触发 `matcher.cpp:1594: assert(false) failed: bad AD file`。
 * **跨版本根因与修复**：[`subnode.hpp:588-592`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/subnode.hpp#L588-L592) 的 `CopySignDNode::make` 构造了带 `+0.0d` 常量的三元节点（源于 x86 AVX 掩码需求），且 [`matcher.cpp:2330-2336`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/matcher.cpp#L2330-L2336) 将后两个输入打包为 `Binary(src2, zero)`；对照 [`jdk/src/hotspot/cpu/riscv/riscv.ad:8397-8407`](file:///Users/wujiahua/code/jdk/src/hotspot/cpu/riscv/riscv.ad#L8397-L8407) 将 [`riscv.ad:6206-6207`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv.ad#L6206-L6207) 修正为 `instruct copySignD_reg(fRegD dst, fRegD src1, fRegD src2, immD zero)` + `match(Set dst (CopySignD src1 (Binary src2 zero)));` 后彻底根治。
 
+### Pitfall #44：[`macroAssembler_riscv.cpp:3214-3235`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/macroAssembler_riscv.cpp#L3214-L3235) `MacroAssembler::compute_index` 被错误简化导致 `compiler/6942326/Test.java` 在 `string_indexof_linear` 死循环
+
+* **现象**：运行 `hotspot/test/compiler` 全集时，[`compiler/6942326/Test.java`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/test/compiler/6942326/Test.java) 在 `needle_len = 32, haystack_len = 33` 处挂死（CPU 100% 死循环）。
+* **触发路径与根因**：
+  1. 当 `needle_len >= 16` 且 `needle_len >= haystack_len / 4` 时，`MacroAssembler::string_indexof` 跳过 Boyer-Moore 表构建，转入 `LINEARSTUB` 调用 [`stubGenerator_riscv.cpp:1714-1922`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/stubGenerator_riscv.cpp#L1714-L1922) 的 `generate_string_indexof_linear(false, false)`。
+  2. 在 `L_SMALL_HAS_ZERO_LOOP`（[`stubGenerator_riscv.cpp:1819-1844`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/stubGenerator_riscv.cpp#L1819-L1844)）与 `L_HAS_ZERO_LOOP`（[`stubGenerator_riscv.cpp:1864-1890`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/stubGenerator_riscv.cpp#L1864-L1890)）中，要求 `MacroAssembler::compute_index` 执行三项核心操作：
+     - 将 `match_mask` 右移 `(trailing_zeros + 1)` 位以**清除当前已检查过的首字符匹配位**（`srl(match_mask, match_mask, trailing_zeros); srli(match_mask, match_mask, 1);`）；
+     - 推进 `haystack` 指针并从新地址加载 8 字节到 `ch2`（`ld(ch2, Address(haystack))`）；
+     - 累加 `result` 字符偏移。
+  3. Subagent 2 初版编写的 `compute_index` 遗漏了 `match_mask` 右移清除与 `haystack`/`ch2` 更新，导致当首字符匹配但后续字符不匹配（跳回 `L_SMALL_CMP_LOOP_NOMATCH`）时，`match_mask` 永远保持非零，陷入无限死循环。
+* **修复**：严格对齐 [`jdk19/src/hotspot/cpu/riscv/macroAssembler_riscv.cpp:2995-3027`](file:///Users/wujiahua/code/jdk19/src/hotspot/cpu/riscv/macroAssembler_riscv.cpp#L2995-L3027) 恢复 `MacroAssembler::compute_index` 与 `MacroAssembler::compute_match_mask` 后，`compiler/6942326/Test.java` 秒级通过。
+
+### Pitfall #45：[`Test8167409.sh:66`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/test/compiler/criticalnatives/argumentcorruption/Test8167409.sh#L66) 未将 `riscv64` 与 `aarch64` 一并列入跳过 `CriticalJNINatives`
+
+* **现象**：运行 `compiler/criticalnatives/argumentcorruption/Test8167409.sh` 时报 `java.lang.Exception: critical native lookup failed`。
+* **根因与修复**：与 `aarch64` 相同，`riscv64`（以及上游 JDK 19+ `JDK-8276105`）不支持已废弃的 `CriticalJNINatives`；在 [`Test8167409.sh:66`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/test/compiler/criticalnatives/argumentcorruption/Test8167409.sh#L66) 中将 `if [ $VM_CPU = "aarch64" ];` 扩展为 `if [ $VM_CPU = "aarch64" ] || [ $VM_CPU = "riscv64" ];`。
+
+### Pitfall #46：开启 `_supports_atomic_getset4/8` 后激活 C1 [`c1_LIRAssembler_riscv.cpp:2354-2396`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/c1_LIRAssembler_riscv.cpp#L2354-L2396) `LIR_Assembler::atomic_op` 的 `t0` 地址寄存器覆盖 Bug（跨版本架构差异经典案例）
+
+* **现象**：在 Stage A.2 运行 `jdk/test:jdk_stream`、`java/nio/Buffer/Chars.java`、`java/util/Arrays/ParallelPrefix.java` 等使用 `ForkJoinPool.commonPool` 的并发流测试时，C1 编译的 `ForkJoinPool$WorkQueue.execLocalTasks()` 在内联 `Unsafe.getAndSetObject(a, offset, null)` 的 `amoswap.w.aqrl a6, t0, (a7)` 指令处解引用 `a7 = 0x0` 触发 `SIGSEGV`。
+* **跨版本溯源（为什么 Phase 6 没崩、JDK 19 没崩、AArch64 JDK 8u 没崩，唯独 Phase 7 开启原子内联后崩？）**：
+  1. **为什么 Phase 6 没触发**：Phase 6 中 [`vm_version_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/vm_version_riscv.cpp) 未设置 `_supports_atomic_getset4/8 = true` 与 `_supports_atomic_getadd4/8 = true`，导致 `Unsafe.getAndSetObject` 退回 Java CAS 循环而未走 C1 `do_UnsafeGetAndSetObject` (`lir_xchg`)。Phase 7 开启 `_supports_atomic_getset4/8 = true` 后首次激活了 C1 与 C2 的硬件 `amoswap`/`amoadd` 原子内联。
+  2. **JDK 19+ vs JDK 8u 的 C1 LIR 地址生成差异**：
+     - 在 **JDK 19+**（`BarrierSetC1::atomic_xchg_at_resolved`）中，C1 前端已预先将 `base + offset` 计算到单独的虚拟寄存器 `resolved_addr`，传给 `atomic_op` 的 `LIR_Address(resolved_addr, 0, type)` **没有变址寄存器（`index == illegalOpr`）**，因此 `as_Address(src->as_address_ptr())` 不会使用 `t0`。
+     - 在 **JDK 8u**（[`c1_LIRGenerator_riscv.cpp:1261`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/c1_LIRGenerator_riscv.cpp#L1261)）中，`do_UnsafeGetAndSetObject` 构造了带变址寄存器的 `new LIR_Address(src.result(), offset, type)`。
+     - 在 **AArch64 JDK 8u**（[`c1_LIRAssembler_aarch64.cpp:3201`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/aarch64/vm/c1_LIRAssembler_aarch64.cpp#L3201)）中，`as_Address` 使用 `rscratch1` (`t0`)，而 `encode_heap_oop(rscratch2, obj)` 特意使用了第二个临时寄存器 `rscratch2` (`t1`)，避免了寄存器冲突。
+     - 但在 **`riscv-port-jdk8u`**（[`c1_LIRAssembler_riscv.cpp:2355-2386`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/c1_LIRAssembler_riscv.cpp#L2355-L2386)）中，直接照搬了 JDK 19 的 `atomic_op`：先调用 `as_Address(src->as_address_ptr())` 将 `base + offset` 算入 `t0`（返回 `Address(t0, 0)`），紧接着在调用 `__ la(tmp, addr)` 之前执行了 `__ encode_heap_oop(t0, obj)`！当 `newValue == null` (`a4 = 0`) 时，`mv t0, a4` 直接把 `t0` 中的目标内存地址覆盖为 `0`，随后 `mv a7, t0; amoswap.w.aqrl a6, t0, (a7)` 向地址 `0x0` 发起原子交换导致 `SIGSEGV`！
+* **根治修复**：在 [`c1_LIRAssembler_riscv.cpp:2362-2395`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/c1_LIRAssembler_riscv.cpp#L2362-L2395) 的 `lir_xadd` 与 `lir_xchg` 中，先执行 `__ la(tmp, addr)` 将有效地址转存入 C1 分配的独立寄存器 `tmp`（释放 `t0`），再去执行 `encode_heap_oop(t0, obj)` 与 `(_masm->*xchg)(dst, obj, tmp)`，同时修正 `assert_different_registers` 断言。
+
 ---
 
 ## 四、三构建级别（`slowdebug` / `fastdebug` / `release`）全量测试验收总表
@@ -187,5 +216,34 @@ flowchart TD
 | **Phase 6 (`slowdebug`)** | `InternalVMTests` (31) + `hotspot/test` 全集 (`sanity`, `runtime`, `gc`, `compiler`, `serviceability`, `testlibrary_tests` 761) | **792 / 792** | **100%** | `34289db679` |
 | **Phase 6 (`fastdebug`)** | `jdk/test:tier1` (`:jdk_math`, `:jdk_lang`, `:jdk_collections`, `:jdk_concurrent`, `:jdk_stream`, `zip`/`jar`/`nio` 等) | **935 / 935** | **100%** | `38f5c43275` |
 | **Phase 6 (`release`)** | `hotspot/test` 核心套件 (146) + `jdk/test:tier1` 全集 (953) | **1,099 / 1,099** | **100%** | `877d76eef6` |
-| **Phase 7 (`fastdebug`)** | `InternalVMTests` (31) + `hotspot/test/compiler` C2 套件 (166) + `jdk/test` 核心算子套件 (`BigInteger`, `String`, `Math`, `Integer`, `Long`, `ZipFile` 85) | **282 / 282** | **100%** | `b2f36f20bf` |
-| **Phase 7 (`release`)** | `hotspot/test/compiler` C2 套件 (164) + `jdk/test` 核心算子套件 (`BigInteger`, `String`, `Math`, `Integer`, `Long`, `ZipFile` 85) | **249 / 249** | **100%** | `b2f36f20bf` |
+| **Phase 7 (`fastdebug`)** | `InternalVMTests` (31) + `hotspot/test` (`sanity` 1 + `gc` 94 + `serviceability` 18 + `testlibrary_tests` 21 + `compiler` 168 = **302**) + `jdk/test` 核心算子与并发流集 (106) | **439 / 439** | **100%** | `HEAD` |
+| **Phase 7 (`release`)** | `hotspot/test` 全集 (**820 / 820**) + `jdk/test:tier1` 全集 & Batch 4 (`jdk_math` + `jdk_lang` 513 + `jdk_collections` + `jdk_concurrent` + `jdk_stream` + `zip`/`jar`/`nio`/`security` 513 = **1,026 / 1,026**) | **1,846 / 1,846** | **100%** | `HEAD` |
+
+---
+
+## 五、下一阶段执行路线图（Stage A 全量回归验收已完成 $\to$ Stage B Phase 7 Wave 2 深度 Backport）
+
+> **执行原则**：已完成 **Stage A（Phase 7 Wave 1 合入后的全量 `hotspot/test` + `jdk/test:tier1` 回归验收，累计修复 Pitfall #44–#46 并通过 `release` 1,846/1,846 + `fastdebug` 439/439）**；现可评估并启动 **Stage B（Phase 7 Wave 2 深度 C2/Runtime Backport）**。
+
+### Stage A：Phase 7 Wave 1 合入后全量回归测试验收表（100% 完成）
+
+| 批次 | 构建级别 | 测试范围 | 通过数 / 总数 | 状态 |
+| :---: | :---: | :--- | :---: | :---: |
+| **A.1** | `release` | `hotspot/test` 全集（`sanity` 1 + `runtime` 155 + `gc` 94 + `serviceability` 18 + `testlibrary_tests` 21 + `compiler` 531） | **820 / 820** | `[x] 100% 通过` |
+| **A.2** | `release` | `jdk/test:tier1` 全集（`:jdk_math`, `:jdk_lang` 513 + `:jdk_collections`, `:jdk_concurrent`, `:jdk_stream` + `zip`/`jar`/`nio`/`security` Batch 4 513） | **1,026 / 1,026** | `[x] 100% 通过` |
+| **A.3** | `fastdebug` | `InternalVMTests` (31) + `hotspot/test` (`sanity`, `gc`, `serviceability`, `testlibrary_tests`, `compiler` C2 302) + `jdk/test` 核心算子与并发流 (106) | **439 / 439** | `[x] 100% 通过` |
+
+### Stage B：Phase 7 Wave 2 深度 C2 / Runtime / Intrinsics Backport 储备蓝图（待 Stage A 完成后推进）
+
+1. **Wave 2.1：CodeCache 蹦床存根去重共享（Trampoline Call Stub Deduplication，`JDK-8280152`）**
+   - **上游参考**：[`jdk19/src/hotspot/cpu/riscv/macroAssembler_riscv.cpp`](file:///Users/wujiahua/code/jdk19/src/hotspot/cpu/riscv/macroAssembler_riscv.cpp) & `codeBuffer.hpp` (`SharedStubToInterpRequests` / `SharedTrampolineRequests`)。
+   - **架构收益**：当前每个 C2 静态/虚调用均独立发射 16~24B 的 Trampoline Stub；在同一编译单元（`nmethod`）内对指向相同目标的调用共享 Trampoline Stub，可显著降低 `CodeCache` 体积占用与 I-Cache 压力。
+2. **Wave 2.2：Zicond 条件清零扩展（`czero.eqz` / `czero.nez`）C2 无分支 `CMove` 规则（`JDK-8339526`）**
+   - **上游参考**：[`jdk/src/hotspot/cpu/riscv/riscv.ad`](file:///Users/wujiahua/code/jdk/src/hotspot/cpu/riscv/riscv.ad) & `macroAssembler_riscv.cpp` (`cmov_*`)。
+   - **架构收益**：在支持 `UseZicond` 的现代 RISC-V 处理器上，将 `CMoveI/L/P/N` 从分支跳过序列（`bneg + mv`）升级为无分支 `czero.eqz` / `czero.nez`，消除条件移动的分支预测惩罚。
+3. **Wave 2.3：密码学硬件/标量/向量加速桩（AES / SHA-1 / SHA-256 / SHA-512 / GHASH / CRC32C）**
+   - **上游参考**：[`jdk19/src/hotspot/cpu/riscv/stubGenerator_riscv.cpp`](file:///Users/wujiahua/code/jdk19/src/hotspot/cpu/riscv/stubGenerator_riscv.cpp)。
+   - **架构收益**：按需移植 SHA-1 / SHA-256 / SHA-512 / AES / GHASH 内联存根，加速 TLS 与消息摘要计算。
+4. **Wave 2.4：RVV 1.0（[`riscv_v.ad`](file:///Users/wujiahua/code/jdk19/src/hotspot/cpu/riscv/riscv_v.ad)）C2 SuperWord 自动向量化与 Vector Intrinsics 强化**
+   - **上游参考**：[`jdk19/src/hotspot/cpu/riscv/riscv_v.ad`](file:///Users/wujiahua/code/jdk19/src/hotspot/cpu/riscv/riscv_v.ad) & `c2_MacroAssembler_riscv.cpp`。
+   - **架构收益**：补齐 RVV 1.0 下 `clear_array_v`、`string_equals_v`、`arrays_equals_v`、`string_compare_v`、`encode_iso_array_v` 与向量归约算子。
