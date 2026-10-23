@@ -73,3 +73,11 @@
    * 八大核心子系统最小适配矩阵（构建系统三元组、全局宏路由、CPU 寄存器体系、RVWMO 内存屏障/原子操作、Linux OS/CPU 信号粘合、LP64 栈帧回溯、汇编器基座、C1/C2 编译器骨架）。
    * Phase 1 实战踩坑全景复盘（全局寄存器别名 `zero` 污染数学库、C++98 语言基线降级、非 PCH 编译单元 `VM_Version` 包含断裂、ADLC `CallStubImpl`/`HandlerImpl` 链接未决、Serviceability Agent 构建解耦、Linux ELF `EM_RISCV` 与大页识别等 8 大核心陷阱）。
    * 新硬件架构移植工程化核对清单（Step-by-Step 19项阶段验收检查表）。
+
+10. [Phase 6 全量测试加固与 Phase 7 上游（JDK 19 / Mainline）C2 优化及核心设施 Backport 架构指南 (10-PHASE7-C2-AND-INTRINSICS-BACKPORT-GUIDE.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/10-PHASE7-C2-AND-INTRINSICS-BACKPORT-GUIDE.md)
+   * 四大工程流 32 项 Backport 特性全景依赖关系图（Feature Dependency DAG）。
+   * 模块 1：`riscv_hwprobe` 系统调用探测、`UseConservativeFence=false` 与 38 条 Zba/Zbb/Zbs/Zicond 扩展指令及 [`riscv_b.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_b.ad) C2 规则库。
+   * 模块 2：`StubRoutines::riscv::zero_blocks()`、32B/8B 批量展开 `ArrayCopy`、`BigInteger` 五大算子、四表查表 `CRC32`（解释器/C1/C2）与适配 JDK 8u `char[]` 的 UTF-16 `String`/`Array` 6 大内联算子。
+   * 模块 3：C2 `opto/` 共享优化（`does_not_escape_thread`、`compute_MemBar_redundancy`、`RotateLeft/Right`、`Min/Max`、`CopySignF/D`、`UDiv/UMod/UMulHiL` 无符号除模、`SWPointer` 溢出修复与 `PhaseChaitin::split_USE` 修复）。
+   * 模块 4：RVWMO 冗余 `MemBar` 消除（`unnecessary_membar_*`）、CompressedOops 优化与动态释放 `R8(fp)` / `R27(heapbase)`。
+   * 9 大经典跨版本踩坑实录（Pitfalls `#35` ~ `#43`，含 `fastdebug` `-O3` 内联符号、`release` `jniFastGetField`、JDK 8u `vfork` + `opendir` glibc `main_arena` 死锁 vs JDK 19/27 `POSIX_SPAWN`、`CopySignD` 三元匹配等）。
