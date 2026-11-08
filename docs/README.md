@@ -93,3 +93,11 @@
    * G1 GC（JDK 19 ~ JDK 26，Thomas Schatzl 博客全系列）深度拆解：单标记位图与并发 Scrubbing、移除 Hot Card Cache、RSet 合并、双卡表 5 色无同步写屏障（`JDK-8340827` / JEP 522）、JEP 423 Region Pinning 与末次 Mixed GC 尖峰消除（`JDK-8351405`）。
    * C2 编译器三大重构：JEP 475 G1 Late Barrier Expansion、SuperWord（`MemPointer` + `VTransform` + 成本模型）与 `MergeStores` 相邻标量写合并（`JDK-8318446`）。
    * Stage B（Wave 2.1 ~ 2.4）真实代码落地状态核对与后续 Phase 9/10 Backport 分级矩阵（Tier A / Tier B / Tier C）。
+
+13. [Phase 9 & 9.5 深度架构指南：C2 `MergeStores`、RVV 1.0 SuperWord 向量化、Vector Crypto 与向量化内联算子全景解析 (13-PHASE9-RVV-MERGESTORES-AND-CRYPTO-GUIDE.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/13-PHASE9-RVV-MERGESTORES-AND-CRYPTO-GUIDE.md)
+   * RISC-V Vector (`v0..v31`) 寄存器模型、C2 `RegMask` 257 槽位扩展与 `V0` 掩码隔离契约。
+   * RVV 1.0 汇编器基础设施与 Vector Crypto (`Zvkned`/`Zvkg`/`Zvkb`/`Zvbb`/`Zvbc`) 指令编码矩阵。
+   * JDK 23/25 `MergeStores` 连续存储合并优化（`JDK-8318446`）与大端 `ReverseBytes` (`rev8`) 折叠（`JDK-8347405`）。
+   * C2 SuperWord 自动向量化与 [`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) 64-bit (`vecD`) / 128-bit (`vecX`) 70+ 向量规则。
+   * RVV Vector Crypto 硬件加速桩（`AES` / `CBC` / `GHASH`）与 Phase 9.5 补齐（RVV + `Zvbc` `CRC32`、`copy_memory_v`、`clear_array_v` 与 UTF-16 `String`/`Array` 5 大向量化内联算子）。
+   * 跨代移植五大深水区陷阱（`PhaseRenumberLive` 位图失步、ADLC `KILL` vs `TEMP` 顺序铁律、UTF-16 `char` vs `byte` 长度契约等）与全量回归验证。

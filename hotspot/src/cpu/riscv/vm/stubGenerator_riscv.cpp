@@ -690,8 +690,65 @@ class StubGenerator: public StubCodeGenerator {
   // -------------------------------------------------------------
   typedef void (MacroAssembler::*copy_insn)(Register Rd, Address adr, Register temp);
 
+  void copy_memory_v(Register s, Register d, Register count, int step) {
+    bool is_backward = step < 0;
+    int granularity = uabs(step);
+
+    const Register src = x30, dst = x31, vl = x14, cnt = x15, tmp1 = x16, tmp2 = x17;
+    assert_different_registers(s, d, cnt, vl, tmp1, tmp2);
+    Assembler::SEW sew = Assembler::elembytes_to_sew(granularity);
+    const Assembler::LMUL lmul = Assembler::m4;
+    Label loop_forward, loop_backward, done;
+
+    __ beqz(count, done);
+    __ mv(dst, d);
+    __ mv(src, s);
+    __ mv(cnt, count);
+
+    __ bind(loop_forward);
+    __ vsetvli(vl, cnt, sew, lmul);
+    if (is_backward) {
+      __ bne(vl, cnt, loop_backward);
+    }
+
+    __ vlex_v(v0, src, sew);
+    __ sub(cnt, cnt, vl);
+    if (sew != Assembler::e8) {
+      // when sew == e8 (e.g., elem size is 1 byte), slli R, R, 0 is a nop and unnecessary
+      __ slli(vl, vl, sew);
+    }
+    __ add(src, src, vl);
+
+    __ vsex_v(v0, dst, sew);
+    __ add(dst, dst, vl);
+    __ bnez(cnt, loop_forward);
+
+    if (is_backward) {
+      __ j(done);
+
+      __ bind(loop_backward);
+      __ sub(t0, cnt, vl);
+      if (sew != Assembler::e8) {
+        // when sew == e8 (e.g., elem size is 1 byte), slli R, R, 0 is a nop and unnecessary
+        __ slli(t0, t0, sew);
+      }
+      __ add(tmp1, s, t0);
+      __ vlex_v(v0, tmp1, sew);
+      __ add(tmp2, d, t0);
+      __ vsex_v(v0, tmp2, sew);
+      __ sub(cnt, cnt, vl);
+      __ bnez(cnt, loop_forward);
+    }
+    __ bind(done);
+  }
+
   void copy_memory(bool is_aligned, Register s, Register d,
                    Register count, Register tmp, int step) {
+    if (UseRVV) {
+      copy_memory_v(s, d, count, step);
+      return;
+    }
+
     bool is_backwards = step < 0;
     int granularity = uabs(step);
 

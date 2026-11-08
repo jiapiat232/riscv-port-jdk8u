@@ -3322,6 +3322,29 @@ address MacroAssembler::zero_words(Register ptr, Register cnt) {
   return result;
 }
 
+// used by C2 ClearArray patterns.
+// base: Address of a buffer to be zeroed
+// cnt: Count in HeapWords
+//
+// base, cnt, v4, v5, v6, v7 and t0 are clobbered.
+void MacroAssembler::clear_array_v(Register base, Register cnt) {
+  Label loop, done;
+  beqz(cnt, done);
+
+  // making zero words
+  vsetvli(t0, cnt, Assembler::e64, Assembler::m4);
+  vmv_v_i(v4, 0);
+
+  bind(loop);
+  vsetvli(t0, cnt, Assembler::e64, Assembler::m4);
+  vse64_v(v4, base);
+  sub(cnt, cnt, t0);
+  shift_left_add(base, t0, base, 3, t0);
+  bnez(cnt, loop);
+
+  bind(done);
+}
+
 // -------------------------------------------------------------
 // String, Array & CRC32 Intrinsics Helpers
 // -------------------------------------------------------------
@@ -3460,8 +3483,415 @@ void MacroAssembler::update_word_crc32(Register crc, Register v, Register tmp,
   xorr(crc, crc, tmp);
 }
 
+// This improvement (vectorization) is based on java.base/share/native/libzip/zlib/zcrc32.c.
+// To make it, following steps are taken:
+//  1. in zcrc32.c, modify N to 16 and related code,
+//  2. re-generate the tables needed, we use tables of (N == 16, W == 4)
+//  3. finally vectorize the code (original implementation in zcrc32.c is just scalar code).
+// New tables for vector version is after table3.
+void MacroAssembler::vector_update_crc32(Register crc, Register buf, Register len,
+                                         Register tmp1, Register tmp2, Register tmp3, Register tmp4, Register tmp5,
+                                         Register table0, Register table3) {
+  assert_different_registers(t1, crc, buf, len, tmp1, tmp2, tmp3, tmp4, tmp5, table0, table3);
+  const int N = 16, W = 4;
+  const int64_t single_table_size = 256;
+  const Register blks = tmp2;
+  const Register tmpTable = tmp3, tableN16 = tmp4;
+  const VectorRegister vcrc = v4, vword = v8, vtmp = v12;
+  Label VectorLoop;
+  Label LastBlock;
+
+  add(tableN16, table3, 1 * single_table_size * sizeof(juint), tmp1);
+  mv(tmp5, 0xff);
+
+  if (MaxVectorSize == 16) {
+    vsetivli(zr, N, Assembler::e32, Assembler::m4, Assembler::mu, Assembler::tu);
+  } else if (MaxVectorSize == 32) {
+    vsetivli(zr, N, Assembler::e32, Assembler::m2, Assembler::mu, Assembler::tu);
+  } else {
+    assert(MaxVectorSize > 32, "sanity");
+    vsetivli(zr, N, Assembler::e32, Assembler::m1, Assembler::mu, Assembler::tu);
+  }
+
+  vmv_v_i(vcrc, 0);
+  vmv_s_x(vcrc, crc);
+
+  // multiple of 64
+  srli(blks, len, 6);
+  slli(t1, blks, 6);
+  sub(len, len, t1);
+  subi(blks, blks, 1);
+  blez(blks, LastBlock);
+
+  bind(VectorLoop);
+  {
+    mv(tmpTable, tableN16);
+
+    vle32_v(vword, buf);
+    vxor_vv(vword, vword, vcrc);
+
+    addi(buf, buf, N * 4);
+
+    vand_vx(vtmp, vword, tmp5);
+    vsll_vi(vtmp, vtmp, 2);
+    vluxei32_v(vcrc, tmpTable, vtmp);
+
+    mv(tmp1, 1);
+    for (int k = 1; k < W; k++) {
+      addi(tmpTable, tmpTable, single_table_size * 4);
+
+      slli(t1, tmp1, 3);
+      vsrl_vx(vtmp, vword, t1);
+
+      vand_vx(vtmp, vtmp, tmp5);
+      vsll_vi(vtmp, vtmp, 2);
+      vluxei32_v(vtmp, tmpTable, vtmp);
+
+      vxor_vv(vcrc, vcrc, vtmp);
+
+      addi(tmp1, tmp1, 1);
+    }
+
+    subi(blks, blks, 1);
+    bgtz(blks, VectorLoop);
+  }
+
+  bind(LastBlock);
+  {
+    vle32_v(vtmp, buf);
+    vxor_vv(vcrc, vcrc, vtmp);
+    mv(crc, zr);
+    for (int i = 0; i < N; i++) {
+      vmv_x_s(tmp2, vcrc);
+      // in vmv_x_s, the value is sign-extended to SEW bits, but we need zero-extended here.
+      zext(tmp2, tmp2, 32);
+      vslidedown_vi(vcrc, vcrc, 1);
+      xorr(crc, crc, tmp2);
+      for (int j = 0; j < W; j++) {
+        andr(t1, crc, tmp5);
+        shift_left_add(t1, t1, table0, 2);
+        lwu(t1, Address(t1, 0));
+        srli(tmp2, crc, 8);
+        xorr(crc, tmp2, t1);
+      }
+    }
+    addi(buf, buf, N * 4);
+  }
+}
+
+void MacroAssembler::crc32_vclmul_fold_16_bytes_vectorsize_16(VectorRegister vx, VectorRegister vt,
+                      VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4,
+                      Register buf, Register tmp, const int STEP) {
+  assert_different_registers(vx, vt, vtmp1, vtmp2, vtmp3, vtmp4);
+  vclmul_vv(vtmp1, vx, vt);
+  vclmulh_vv(vtmp2, vx, vt);
+  vle64_v(vtmp4, buf); addi(buf, buf, STEP);
+  // low parts
+  vredxor_vs(vtmp3, vtmp1, vtmp4);
+  // high parts
+  vslidedown_vi(vx, vtmp4, 1);
+  vredxor_vs(vtmp1, vtmp2, vx);
+  // merge low and high back
+  vslideup_vi(vx, vtmp1, 1);
+  vmv_x_s(tmp, vtmp3);
+  vmv_s_x(vx, tmp);
+}
+
+void MacroAssembler::crc32_vclmul_fold_16_bytes_vectorsize_16_2(VectorRegister vx, VectorRegister vy, VectorRegister vt,
+                      VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4,
+                      Register tmp) {
+  assert_different_registers(vx, vy, vt, vtmp1, vtmp2, vtmp3, vtmp4);
+  vclmul_vv(vtmp1, vx, vt);
+  vclmulh_vv(vtmp2, vx, vt);
+  // low parts
+  vredxor_vs(vtmp3, vtmp1, vy);
+  // high parts
+  vslidedown_vi(vtmp4, vy, 1);
+  vredxor_vs(vtmp1, vtmp2, vtmp4);
+  // merge low and high back
+  vslideup_vi(vx, vtmp1, 1);
+  vmv_x_s(tmp, vtmp3);
+  vmv_s_x(vx, tmp);
+}
+
+void MacroAssembler::crc32_vclmul_fold_16_bytes_vectorsize_16_3(VectorRegister vx, VectorRegister vy, VectorRegister vt,
+                      VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4,
+                      Register tmp) {
+  assert_different_registers(vx, vy, vt, vtmp1, vtmp2, vtmp3, vtmp4);
+  vclmul_vv(vtmp1, vx, vt);
+  vclmulh_vv(vtmp2, vx, vt);
+  // low parts
+  vredxor_vs(vtmp3, vtmp1, vy);
+  // high parts
+  vslidedown_vi(vtmp4, vy, 1);
+  vredxor_vs(vtmp1, vtmp2, vtmp4);
+  // merge low and high back
+  vslideup_vi(vy, vtmp1, 1);
+  vmv_x_s(tmp, vtmp3);
+  vmv_s_x(vy, tmp);
+}
+
+void MacroAssembler::kernel_crc32_vclmul_fold_vectorsize_16(Register crc, Register buf, Register len,
+                                              Register vclmul_table, Register tmp1, Register tmp2) {
+  assert_different_registers(crc, buf, len, vclmul_table, tmp1, tmp2, t1);
+  assert(MaxVectorSize == 16, "sanity");
+
+  const int TABLE_STEP = 16;
+  const int STEP = 16;
+  const int LOOP_STEP = 128;
+  const int N = 2;
+
+  Register loop_step = t1;
+
+  // ======== preparation ========
+
+  mv(loop_step, LOOP_STEP);
+  sub(len, len, loop_step);
+
+  vsetivli(zr, N, Assembler::e64, Assembler::m1, Assembler::mu, Assembler::tu);
+  vle64_v(v0, buf); addi(buf, buf, STEP);
+  vle64_v(v1, buf); addi(buf, buf, STEP);
+  vle64_v(v2, buf); addi(buf, buf, STEP);
+  vle64_v(v3, buf); addi(buf, buf, STEP);
+  vle64_v(v4, buf); addi(buf, buf, STEP);
+  vle64_v(v5, buf); addi(buf, buf, STEP);
+  vle64_v(v6, buf); addi(buf, buf, STEP);
+  vle64_v(v7, buf); addi(buf, buf, STEP);
+
+  vmv_v_i(v31, 0);
+  vsetivli(zr, 1, Assembler::e32, Assembler::m1, Assembler::mu, Assembler::tu);
+  vmv_s_x(v31, crc);
+  vsetivli(zr, N, Assembler::e64, Assembler::m1, Assembler::mu, Assembler::tu);
+  vxor_vv(v0, v0, v31);
+
+  // load table
+  vle64_v(v31, vclmul_table);
+
+  Label L_16_bytes_loop;
+  j(L_16_bytes_loop);
+
+  // ======== folding 128 bytes in data buffer per round ========
+
+  align(OptoLoopAlignment);
+  bind(L_16_bytes_loop);
+  {
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v0, v31, v8, v9, v10, v11, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v1, v31, v12, v13, v14, v15, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v2, v31, v16, v17, v18, v19, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v3, v31, v20, v21, v22, v23, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v4, v31, v24, v25, v26, v27, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v5, v31, v8, v9, v10, v11, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v6, v31, v12, v13, v14, v15, buf, tmp2, STEP);
+    crc32_vclmul_fold_16_bytes_vectorsize_16(v7, v31, v16, v17, v18, v19, buf, tmp2, STEP);
+  }
+  sub(len, len, loop_step);
+  bge(len, loop_step, L_16_bytes_loop);
+
+  // ======== folding into 64 bytes from 128 bytes in register ========
+
+  // load table
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v31, vclmul_table);
+
+  crc32_vclmul_fold_16_bytes_vectorsize_16_2(v0, v4, v31, v8, v9, v10, v11, tmp2);
+  crc32_vclmul_fold_16_bytes_vectorsize_16_2(v1, v5, v31, v12, v13, v14, v15, tmp2);
+  crc32_vclmul_fold_16_bytes_vectorsize_16_2(v2, v6, v31, v16, v17, v18, v19, tmp2);
+  crc32_vclmul_fold_16_bytes_vectorsize_16_2(v3, v7, v31, v20, v21, v22, v23, tmp2);
+
+  // ======== folding into 16 bytes from 64 bytes in register ========
+
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v31, vclmul_table);
+  crc32_vclmul_fold_16_bytes_vectorsize_16_3(v0, v3, v31, v8, v9, v10, v11, tmp2);
+
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v31, vclmul_table);
+  crc32_vclmul_fold_16_bytes_vectorsize_16_3(v1, v3, v31, v12, v13, v14, v15, tmp2);
+
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v31, vclmul_table);
+  crc32_vclmul_fold_16_bytes_vectorsize_16_3(v2, v3, v31, v16, v17, v18, v19, tmp2);
+
+  // ======== final: move result to scalar registers ========
+
+  vmv_x_s(tmp1, v3);
+  vslidedown_vi(v1, v3, 1);
+  vmv_x_s(tmp2, v1);
+}
+
+void MacroAssembler::crc32_vclmul_fold_to_16_bytes_vectorsize_32(VectorRegister vx, VectorRegister vy, VectorRegister vt,
+                            VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4) {
+  assert_different_registers(vx, vy, vt, vtmp1, vtmp2, vtmp3, vtmp4);
+  vclmul_vv(vtmp1, vx, vt);
+  vclmulh_vv(vtmp2, vx, vt);
+  // low parts
+  vredxor_vs(vtmp3, vtmp1, vy);
+  // high parts
+  vslidedown_vi(vtmp4, vy, 1);
+  vredxor_vs(vtmp1, vtmp2, vtmp4);
+  // merge low and high back
+  vslideup_vi(vy, vtmp1, 1);
+  vmv_x_s(t1, vtmp3);
+  vmv_s_x(vy, t1);
+}
+
+void MacroAssembler::kernel_crc32_vclmul_fold_vectorsize_32(Register crc, Register buf, Register len,
+                                              Register vclmul_table, Register tmp1, Register tmp2) {
+  assert_different_registers(crc, buf, len, vclmul_table, tmp1, tmp2, t1);
+  assert(MaxVectorSize >= 32, "sanity");
+
+  // utility: load table
+  #define CRC32_VCLMUL_LOAD_TABLE(vt, rt, vtmp, rtmp) \
+  vid_v(vtmp); \
+  mv(rtmp, 2); \
+  vremu_vx(vtmp, vtmp, rtmp); \
+  vsll_vi(vtmp, vtmp, 3); \
+  vluxei64_v(vt, rt, vtmp);
+
+  const int TABLE_STEP = 16;
+  const int STEP = 128;  // 128 bytes per round
+  const int N = 2 * 8;   // 2: 128-bits/64-bits, 8: 8 pairs of double 64-bits
+
+  Register step = tmp2;
+
+  // ======== preparation ========
+
+  mv(step, STEP);
+  sub(len, len, step); // 2 rounds of folding with carry-less multiplication
+
+  vsetivli(zr, N, Assembler::e64, Assembler::m4, Assembler::mu, Assembler::tu);
+  // load data
+  vle64_v(v4, buf);
+  add(buf, buf, step);
+
+  // load table
+  CRC32_VCLMUL_LOAD_TABLE(v8, vclmul_table, v28, t1);
+  // load mask,
+  //    v28 should already contains: 0, 8, 0, 8, ...
+  vmseq_vi(v2, v28, 0);
+  //    now, v2 should contains: 101010...
+  vmnand_mm(v1, v2, v2);
+  //    now, v1 should contains: 010101...
+
+  // initial crc
+  vmv_v_i(v24, 0);
+  vsetivli(zr, 1, Assembler::e32, Assembler::m4, Assembler::mu, Assembler::tu);
+  vmv_s_x(v24, crc);
+  vsetivli(zr, N, Assembler::e64, Assembler::m4, Assembler::mu, Assembler::tu);
+  vxor_vv(v4, v4, v24);
+
+  Label L_128_bytes_loop;
+  j(L_128_bytes_loop);
+
+  // ======== folding 128 bytes in data buffer per round ========
+
+  align(OptoLoopAlignment);
+  bind(L_128_bytes_loop);
+  {
+    vclmul_vv(v12, v4, v8);
+    vclmulh_vv(v16, v4, v8);
+    vle64_v(v4, buf);
+    add(buf, buf, step);
+    // lows
+    vslidedown_vi(v20, v12, 1);
+    vmand_mm(v0, v2, v2);
+    vxor_vv(v12, v12, v20, v0_t);
+    // with buf data
+    vxor_vv(v4, v4, v12, v0_t);
+
+    // highs
+    vslideup_vi(v24, v16, 1);
+    vmand_mm(v0, v1, v1);
+    vxor_vv(v16, v16, v24, v0_t);
+    // with buf data
+    vxor_vv(v4, v4, v16, v0_t);
+  }
+  sub(len, len, step);
+  bge(len, step, L_128_bytes_loop);
+
+  // ======== folding into 64 bytes from 128 bytes in register ========
+
+  // load table
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  CRC32_VCLMUL_LOAD_TABLE(v8, vclmul_table, v28, t1);
+
+  // high part
+  vslidedown_vi(v20, v4, N / 2);
+
+  vsetivli(zr, N / 2, Assembler::e64, Assembler::m2, Assembler::mu, Assembler::tu);
+
+  vclmul_vv(v10, v4, v8);
+  vclmulh_vv(v12, v4, v8);
+
+  // lows
+  vslidedown_vi(v14, v10, 1);
+  vmand_mm(v0, v2, v2);
+  vxor_vv(v10, v10, v14, v0_t);
+  // with data part 2
+  vxor_vv(v4, v20, v10, v0_t);
+
+  // highs
+  vslideup_vi(v16, v12, 1);
+  vmand_mm(v0, v1, v1);
+  vxor_vv(v12, v12, v16, v0_t);
+  // with data part 2
+  vxor_vv(v4, v20, v12, v0_t);
+
+  // ======== folding into 16 bytes from 64 bytes in register ========
+
+  vslidedown_vi(v16, v4, 2);
+  vslidedown_vi(v18, v4, 4);
+  vslidedown_vi(v20, v4, 6);
+
+  vsetivli(zr, 2, Assembler::e64, Assembler::m1, Assembler::mu, Assembler::tu);
+
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v8, vclmul_table);
+  crc32_vclmul_fold_to_16_bytes_vectorsize_32(v4, v20, v8, v28, v29, v30, v31);
+
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v8, vclmul_table);
+  crc32_vclmul_fold_to_16_bytes_vectorsize_32(v16, v20, v8, v28, v29, v30, v31);
+
+  addi(vclmul_table, vclmul_table, TABLE_STEP);
+  vle64_v(v8, vclmul_table);
+  crc32_vclmul_fold_to_16_bytes_vectorsize_32(v18, v20, v8, v28, v29, v30, v31);
+
+  // ======== final: move result to scalar registers ========
+
+  vmv_x_s(tmp1, v20);
+  vslidedown_vi(v4, v20, 1);
+  vmv_x_s(tmp2, v4);
+
+  #undef CRC32_VCLMUL_LOAD_TABLE
+}
+
+void MacroAssembler::kernel_crc32_vclmul_fold(Register crc, Register buf, Register len,
+                        Register table0, Register table1, Register table2, Register table3,
+                        Register tmp1, Register tmp2, Register tmp3, Register tmp4, Register tmp5) {
+  const int64_t single_table_size = 256;
+  const int64_t table_num = 8;   // 4 for scalar, 4 for plain vector
+  Register vclmul_table = tmp3;
+
+  li(vclmul_table, (intptr_t)StubRoutines::crc_table_addr());
+  add(vclmul_table, vclmul_table, table_num * single_table_size * sizeof(juint), tmp1);
+  li(table0, (intptr_t)StubRoutines::crc_table_addr());
+
+  if (MaxVectorSize == 16) {
+    kernel_crc32_vclmul_fold_vectorsize_16(crc, buf, len, vclmul_table, tmp1, tmp2);
+  } else {
+    kernel_crc32_vclmul_fold_vectorsize_32(crc, buf, len, vclmul_table, tmp1, tmp2);
+  }
+
+  mv(crc, zr);
+  update_word_crc32(crc, tmp1, tmp3, table0, table1, table2, table3, false);
+  update_word_crc32(crc, tmp1, tmp3, table0, table1, table2, table3, true);
+  update_word_crc32(crc, tmp2, tmp3, table0, table1, table2, table3, false);
+  update_word_crc32(crc, tmp2, tmp3, table0, table1, table2, table3, true);
+}
+
 /**
- * Scalar 4-table slicing-by-4/8 CRC32 kernel.
+ * Scalar 4-table slicing-by-4/8 + RVV / Zvbc vclmul CRC32 kernel.
  *
  * @param [in,out]crc   Register containing existing CRC (x10 / c_rarg0).
  * @param [in]buf       Register containing pointer to input byte buffer (x11 / c_rarg1).
@@ -3471,10 +3901,12 @@ void MacroAssembler::kernel_crc32(Register crc, Register buf, Register len,
                                   Register table0, Register table1, Register table2, Register table3,
                                   Register tmp1, Register tmp2, Register tmp3,
                                   Register tmp4, Register tmp5, Register tmp6) {
-  Label L_by32_loop, L_by1_loop, L_exit, L_by1, L_by4;
+  Label L_vector_entry, L_by32_entry, L_by32_loop, L_by1_loop, L_exit, L_by1, L_by4, L_skip1, L_skip2;
   assert_different_registers(crc, buf, len, table0, table1, table2, table3, tmp1, tmp2, tmp3, tmp4, tmp5);
   assert_different_registers(crc, buf, len, table0, table1, table2, table3, tmp1, tmp2, tmp3, tmp4, tmp6);
   assert_different_registers(tmp5, tmp6);
+
+  const int64_t unroll_words = 16 * wordSize;
 
   li(table0, (intptr_t)StubRoutines::crc_table_addr());
   addi(table1, table0, 1 * 256 * sizeof(juint));
@@ -3484,6 +3916,36 @@ void MacroAssembler::kernel_crc32(Register crc, Register buf, Register len,
   notr(crc, crc);
   zero_extend(crc, crc, 32);
 
+  // Ensure basic 4-byte alignment of input byte buffer
+  li(tmp1, 4);
+  blt(len, tmp1, L_by1);
+  test_bit(tmp1, buf, 0);
+  beqz(tmp1, L_skip1);
+  subiw(len, len, 1);
+  lbu(tmp1, Address(buf));
+  addi(buf, buf, 1);
+  update_byte_crc32(crc, tmp1, table0);
+  bind(L_skip1);
+  test_bit(tmp1, buf, 1);
+  beqz(tmp1, L_skip2);
+  subiw(len, len, 2);
+  lhu(tmp1, Address(buf));
+  addi(buf, buf, 2);
+  zext(tmp2, tmp1, 8);
+  update_byte_crc32(crc, tmp2, table0);
+  srli(tmp2, tmp1, 8);
+  update_byte_crc32(crc, tmp2, table0);
+  bind(L_skip2);
+
+  if (UseRVV) {
+    const int64_t tmp_limit =
+            UseZvbc ? 128 * 3 // 3 rounds of folding with carry-less multiplication
+                    : (MaxVectorSize >= 32 ? unroll_words * 3 : unroll_words * 5);
+    li(tmp1, tmp_limit);
+    bge(len, tmp1, L_vector_entry);
+  }
+
+  bind(L_by32_entry);
   if (!AvoidUnalignedAccesses) {
     li(tmp5, 32);
     blt(len, tmp5, L_by4);
@@ -3532,6 +3994,21 @@ void MacroAssembler::kernel_crc32(Register crc, Register buf, Register len,
   subi(len, len, 1);
   update_byte_crc32(crc, tmp2, table0);
   bgtz(len, L_by1_loop);
+
+  if (UseRVV) {
+    j(L_exit);
+
+    bind(L_vector_entry);
+    if (UseZvbc) { // carry-less multiplication
+      kernel_crc32_vclmul_fold(crc, buf, len,
+                               table0, table1, table2, table3,
+                               tmp1, tmp2, tmp3, tmp4, tmp6);
+    } else { // plain vector instructions
+      vector_update_crc32(crc, buf, len, tmp1, tmp2, tmp3, tmp4, tmp6, table0, table3);
+    }
+
+    bgtz(len, L_by32_entry);
+  }
 
   bind(L_exit);
   notr(crc, crc);
@@ -4794,6 +5271,235 @@ void MacroAssembler::encode_iso_array(Register src, Register dst,
   subw(result, result, len); // Return index where we stopped
 
   BLOCK_COMMENT("} encode_iso_array");
+}
+
+// -------------------------------------------------------------
+// RVV 1.0 Vectorized String & Array Intrinsics
+// -------------------------------------------------------------
+
+void MacroAssembler::element_compare(Register a1, Register a2, Register result, Register cnt, Register tmp1, Register tmp2,
+                                     VectorRegister vr1, VectorRegister vr2, VectorRegister vrs, bool islatin, Label &DONE,
+                                     Assembler::LMUL lmul) {
+  Label loop;
+  Assembler::SEW sew = islatin ? Assembler::e8 : Assembler::e16;
+
+  bind(loop);
+  vsetvli(tmp1, cnt, sew, lmul);
+  vlex_v(vr1, a1, sew);
+  vlex_v(vr2, a2, sew);
+  vmsne_vv(vrs, vr1, vr2);
+  vfirst_m(tmp2, vrs);
+  bgez(tmp2, DONE);
+  sub(cnt, cnt, tmp1);
+  if (!islatin) {
+    slli(tmp1, tmp1, 1); // get byte counts
+  }
+  add(a1, a1, tmp1);
+  add(a2, a2, tmp1);
+  bnez(cnt, loop);
+
+  mv(result, 1);
+}
+
+void MacroAssembler::string_equals_v(Register a1, Register a2, Register result, Register cnt, int elem_size) {
+  Label DONE, SAME;
+  Register tmp1 = t0;
+  Register tmp2 = t1;
+
+  assert(elem_size == 1 || elem_size == 2, "must be 2 or 1 byte");
+  assert_different_registers(a1, a2, result, cnt, t0, t1);
+
+  BLOCK_COMMENT("string_equals_v {");
+
+  mv(result, zr);
+  beqz(cnt, SAME);
+  beq(a1, a2, SAME);
+
+  // Note: In JDK 8u, StrEqualsNode passes cnt in chars (when elem_size == 2),
+  // which matches element_compare's element count directly.
+  element_compare(a1, a2, result, cnt, tmp1, tmp2, v2, v4, v2, elem_size == 1, DONE, Assembler::m2);
+  j(DONE);
+
+  bind(SAME);
+  mv(result, 1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_equals_v");
+}
+
+void MacroAssembler::arrays_equals_v(Register a1, Register a2, Register result,
+                                     Register cnt1, int elem_size) {
+  assert(elem_size == 1 || elem_size == 2, "must be char or byte");
+  assert_different_registers(a1, a2, result, cnt1, t0, t1);
+
+  Label DONE, SAME;
+  Register tmp1 = t0;
+  Register tmp2 = t1;
+  Register cnt2 = tmp2;
+  int length_offset = arrayOopDesc::length_offset_in_bytes();
+  int base_offset = arrayOopDesc::base_offset_in_bytes(elem_size == 2 ? T_CHAR : T_BYTE);
+
+  BLOCK_COMMENT("arrays_equals_v {");
+
+  // if (a1 == a2), return true
+  beq(a1, a2, SAME);
+
+  mv(result, zr);
+  // if a1 == null or a2 == null, return false
+  beqz(a1, DONE);
+  beqz(a2, DONE);
+  // if (a1.length != a2.length), return false
+  lwu(cnt1, Address(a1, length_offset));
+  lwu(cnt2, Address(a2, length_offset));
+  bne(cnt1, cnt2, DONE);
+  beqz(cnt1, SAME);
+
+  addi(a1, a1, base_offset);
+  addi(a2, a2, base_offset);
+
+  element_compare(a1, a2, result, cnt1, tmp1, tmp2, v2, v4, v2, elem_size == 1, DONE, Assembler::m2);
+  j(DONE);
+
+  bind(SAME);
+  mv(result, 1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} arrays_equals_v");
+}
+
+// Compare strings with RVV (JDK 8u: cnt1 and cnt2 are passed in chars, NOT bytes!)
+void MacroAssembler::string_compare_v(Register str1, Register str2,
+                                      Register cnt1, Register cnt2, Register result,
+                                      Register tmp1, Register tmp2,
+                                      int encForm) {
+  Label DIFFERENCE, DONE, L, loop;
+  bool encLL = encForm == LL;
+  bool encLU = encForm == LU;
+  bool encUL = encForm == UL;
+
+  bool str1_isL = encLL || encLU;
+  bool str2_isL = encLL || encUL;
+
+  BLOCK_COMMENT("string_compare_v {");
+
+  // NOTE (JDK 8u vs JDK 9+): In JDK 8u, StrCompNode passes cnt1 and cnt2
+  // directly in characters (char[].length), NOT in bytes! Do NOT shift cnt1/cnt2
+  // right by 1 here.
+
+  // Save the difference in result and the minimum of the string lengths in cnt2.
+  subw(result, cnt1, cnt2);
+  bgt(cnt1, cnt2, L);
+  mv(cnt2, cnt1);
+  bind(L);
+
+  beqz(cnt2, DONE);
+  if (str1_isL == str2_isL) { // LL or UU
+    beq(str1, str2, DONE);
+    // Use LMUL=m2 (v2, v3, v4, v5) so C2 only needs TEMP v2..v5
+    element_compare(str1, str2, zr, cnt2, tmp1, tmp2, v2, v4, v2, encLL, DIFFERENCE, Assembler::m2);
+    j(DONE);
+  } else { // LU or UL
+    Register strL = encLU ? str1 : str2;
+    Register strU = encLU ? str2 : str1;
+    VectorRegister vstr1 = encLU ? v4 : v2;
+    VectorRegister vstr2 = encLU ? v2 : v4;
+
+    bind(loop);
+    vsetvli(tmp1, cnt2, Assembler::e8, Assembler::m1);
+    vle8_v(vstr1, strL);
+    vsetvli(tmp1, cnt2, Assembler::e16, Assembler::m2);
+    vzext_vf2(vstr2, vstr1);
+    vle16_v(vstr1, strU);
+    vmsne_vv(v2, vstr2, vstr1);
+    vfirst_m(tmp2, v2);
+    bgez(tmp2, DIFFERENCE);
+    sub(cnt2, cnt2, tmp1);
+    add(strL, strL, tmp1);
+    shift_left_add(strU, tmp1, strU, 1, tmp1);
+    bnez(cnt2, loop);
+    j(DONE);
+  }
+
+  bind(DIFFERENCE);
+  slli(tmp1, tmp2, 1);
+  add(str1, str1, str1_isL ? tmp2 : tmp1);
+  add(str2, str2, str2_isL ? tmp2 : tmp1);
+  str1_isL ? lbu(tmp1, Address(str1, 0)) : lhu(tmp1, Address(str1, 0));
+  str2_isL ? lbu(tmp2, Address(str2, 0)) : lhu(tmp2, Address(str2, 0));
+  subw(result, tmp1, tmp2);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_compare_v");
+}
+
+void MacroAssembler::encode_iso_array_v(Register src, Register dst,
+                                        Register len, Register result,
+                                        Register tmp, bool ascii) {
+  Label loop, fail, done;
+
+  BLOCK_COMMENT("encode_iso_array_v {");
+  mv(result, zr);
+  blez(len, done);
+
+  bind(loop);
+  mv(tmp, ascii ? 0x7f : 0xff);
+  vsetvli(t0, len, Assembler::e16, Assembler::m2);
+  vle16_v(v2, src);
+
+  vmsgtu_vx(v1, v2, tmp);
+  vfirst_m(tmp, v1);
+  vmsbf_m(v0, v1);
+  // compress char to byte
+  vsetvli(t0, len, Assembler::e8, Assembler::m1);
+  vncvt_x_x_w(v1, v2, Assembler::v0_t);
+  vse8_v(v1, dst, Assembler::v0_t);
+
+  // fail if char > 0x7f/0xff
+  bgez(tmp, fail);
+  addw(result, result, t0);
+  add(dst, dst, t0);
+  sub(len, len, t0);
+  shift_left_add(src, t0, src, 1, t0);
+  bnez(len, loop);
+  j(done);
+
+  bind(fail);
+  addw(result, result, tmp);
+
+  bind(done);
+  BLOCK_COMMENT("} encode_iso_array_v");
+}
+
+void MacroAssembler::string_indexof_char_v(Register str1, Register cnt1,
+                                           Register ch, Register result,
+                                           Register tmp1, Register tmp2,
+                                           bool isL) {
+  Label loop, MATCH, NOMATCH, DONE;
+  mv(result, zr);
+  blez(cnt1, NOMATCH);
+
+  Assembler::SEW sew = isL ? Assembler::e8 : Assembler::e16;
+  bind(loop);
+  vsetvli(tmp1, cnt1, sew, Assembler::m4);
+  vlex_v(v4, str1, sew);
+  vmseq_vx(v4, v4, ch);
+  vfirst_m(tmp2, v4);
+  bgez(tmp2, MATCH); // if equal, return index
+
+  addw(result, result, tmp1);
+  sub(cnt1, cnt1, tmp1);
+  if (!isL) slli(tmp1, tmp1, 1);
+  add(str1, str1, tmp1);
+  bnez(cnt1, loop);
+
+  bind(NOMATCH);
+  mv(result, -1);
+  j(DONE);
+
+  bind(MATCH);
+  addw(result, result, tmp2);
+
+  bind(DONE);
 }
 
 #ifdef COMPILER2

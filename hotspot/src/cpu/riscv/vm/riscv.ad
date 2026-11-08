@@ -846,6 +846,15 @@ reg_class vectorx_reg(
     V31, V31_H, V31_J, V31_K
 );
 
+// Singleton classes for vector scratch registers in RVV intrinsics
+reg_class vectorx_v1_reg(V1, V1_H, V1_J, V1_K);
+reg_class vectorx_v2_reg(V2, V2_H, V2_J, V2_K);
+reg_class vectorx_v3_reg(V3, V3_H, V3_J, V3_K);
+reg_class vectorx_v4_reg(V4, V4_H, V4_J, V4_K);
+reg_class vectorx_v5_reg(V5, V5_H, V5_J, V5_K);
+reg_class vectorx_v6_reg(V6, V6_H, V6_J, V6_K);
+reg_class vectorx_v7_reg(V7, V7_H, V7_J, V7_K);
+
 // class for condition codes
 reg_class reg_flags(RFLAGS);
 %}
@@ -3169,6 +3178,76 @@ operand vecD()
 operand vecX()
 %{
   constraint(ALLOC_IN_RC(vectorx_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v1()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v1_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v2()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v2_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v3()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v3_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v4()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v4_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v5()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v5_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v6()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v6_reg));
+  match(VecX);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand vecX_v7()
+%{
+  constraint(ALLOC_IN_RC(vectorx_v7_reg));
   match(VecX);
 
   op_cost(0);
@@ -9617,6 +9696,7 @@ instruct partialSubtypeCheckVsZero(iRegP_R15 result, iRegP_R14 sub, iRegP_R10 su
 instruct string_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R14 cnt2,
                         iRegI_R10 result, iRegP_R28 tmp1, iRegL_R29 tmp2, iRegL_R30 tmp3, rFlagsReg cr)
 %{
+  predicate(!UseRVV);
   match(Set result (StrComp (Binary str1 cnt1) (Binary str2 cnt2)));
   effect(KILL tmp1, KILL tmp2, KILL tmp3, USE_KILL str1, USE_KILL str2, USE_KILL cnt1, USE_KILL cnt2, KILL cr);
 
@@ -9636,6 +9716,7 @@ instruct string_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R1
 instruct string_equals(iRegP_R11 str1, iRegP_R13 str2, iRegI_R14 cnt,
                        iRegI_R10 result, rFlagsReg cr)
 %{
+  predicate(!UseRVV);
   match(Set result (StrEquals (Binary str1 str2) cnt));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt, KILL cr);
 
@@ -9654,6 +9735,7 @@ instruct array_equals(iRegP_R11 ary1, iRegP_R12 ary2, iRegI_R10 result,
                       iRegP_R13 tmp1, iRegP_R14 tmp2, iRegP_R15 tmp3,
                       iRegP_R16 tmp4, iRegP_R28 tmp5, rFlagsReg cr)
 %{
+  predicate(!UseRVV);
   match(Set result (AryEq ary1 ary2));
   effect(USE_KILL ary1, USE_KILL ary2, TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL tmp5, KILL cr);
 
@@ -9718,6 +9800,7 @@ instruct string_indexof_con(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2,
 instruct encode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
                           iRegI_R10 result, iRegL_R28 tmp1, rFlagsReg cr)
 %{
+  predicate(!UseRVV);
   match(Set result (EncodeISOArray src (Binary dst len)));
   effect(TEMP tmp1, USE_KILL src, USE_KILL dst, USE_KILL len, KILL cr);
 
@@ -9736,6 +9819,7 @@ instruct encode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
 // clearing of an array
 instruct clearArray_reg_reg(iRegL_R29 cnt, iRegP_R28 base, Universe dummy)
 %{
+  predicate(!UseRVV);
   match(Set dummy (ClearArray cnt base));
   effect(USE_KILL cnt, USE_KILL base);
 

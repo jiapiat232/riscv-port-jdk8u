@@ -559,6 +559,120 @@ class MacroAssembler: public Assembler {
 
   static const int zero_words_block_size;
   address zero_words(Register ptr, Register cnt);
+  void clear_array_v(Register base, Register cnt);
+
+  // -------------------------------------------------------------
+  // RVV 1.0 Vector Pseudo-Instructions & Load/Store Helpers
+  // -------------------------------------------------------------
+  void vlex_v(VectorRegister vd, Register base, Assembler::SEW sew, VectorMask vm = unmasked) {
+    switch (sew) {
+      case Assembler::e64:
+        vle64_v(vd, base, vm);
+        break;
+      case Assembler::e32:
+        vle32_v(vd, base, vm);
+        break;
+      case Assembler::e16:
+        vle16_v(vd, base, vm);
+        break;
+      case Assembler::e8: // fall through
+      default:
+        vle8_v(vd, base, vm);
+        break;
+    }
+  }
+
+  void vsex_v(VectorRegister store_data, Register base, Assembler::SEW sew, VectorMask vm = unmasked) {
+    switch (sew) {
+      case Assembler::e64:
+        vse64_v(store_data, base, vm);
+        break;
+      case Assembler::e32:
+        vse32_v(store_data, base, vm);
+        break;
+      case Assembler::e16:
+        vse16_v(store_data, base, vm);
+        break;
+      case Assembler::e8: // fall through
+      default:
+        vse8_v(store_data, base, vm);
+        break;
+    }
+  }
+
+  inline void vl1r_v(VectorRegister vd, Register rs) {
+    vl1re8_v(vd, rs);
+  }
+
+  inline void vmnot_m(VectorRegister vd, VectorRegister vs) {
+    vmnand_mm(vd, vs, vs);
+  }
+
+  inline void vncvt_x_x_w(VectorRegister vd, VectorRegister vs, VectorMask vm = unmasked) {
+    vnsrl_wx(vd, vs, x0, vm);
+  }
+
+  inline void vneg_v(VectorRegister vd, VectorRegister vs, VectorMask vm = unmasked) {
+    vrsub_vx(vd, vs, x0, vm);
+  }
+
+  inline void vfneg_v(VectorRegister vd, VectorRegister vs, VectorMask vm = unmasked) {
+    vfsgnjn_vv(vd, vs, vs, vm);
+  }
+
+  inline void vfabs_v(VectorRegister vd, VectorRegister vs, VectorMask vm = unmasked) {
+    vfsgnjx_vv(vd, vs, vs, vm);
+  }
+
+  inline void vmsgt_vv(VectorRegister vd, VectorRegister vs2, VectorRegister vs1, VectorMask vm = unmasked) {
+    vmslt_vv(vd, vs1, vs2, vm);
+  }
+
+  inline void vmsgtu_vv(VectorRegister vd, VectorRegister vs2, VectorRegister vs1, VectorMask vm = unmasked) {
+    vmsltu_vv(vd, vs1, vs2, vm);
+  }
+
+  inline void vmsge_vv(VectorRegister vd, VectorRegister vs2, VectorRegister vs1, VectorMask vm = unmasked) {
+    vmsle_vv(vd, vs1, vs2, vm);
+  }
+
+  inline void vmsgeu_vv(VectorRegister vd, VectorRegister vs2, VectorRegister vs1, VectorMask vm = unmasked) {
+    vmsleu_vv(vd, vs1, vs2, vm);
+  }
+
+  inline void vmfgt_vv(VectorRegister vd, VectorRegister vs2, VectorRegister vs1, VectorMask vm = unmasked) {
+    vmflt_vv(vd, vs1, vs2, vm);
+  }
+
+  inline void vmfge_vv(VectorRegister vd, VectorRegister vs2, VectorRegister vs1, VectorMask vm = unmasked) {
+    vmfle_vv(vd, vs1, vs2, vm);
+  }
+
+  inline void vmsltu_vi(VectorRegister Vd, VectorRegister Vs2, uint32_t imm, VectorMask vm = unmasked) {
+    guarantee(imm >= 1 && imm <= 16, "imm is invalid");
+    vmsleu_vi(Vd, Vs2, imm - 1, vm);
+  }
+
+  inline void vmsgeu_vi(VectorRegister Vd, VectorRegister Vs2, uint32_t imm, VectorMask vm = unmasked) {
+    guarantee(imm >= 1 && imm <= 16, "imm is invalid");
+    vmsgtu_vi(Vd, Vs2, imm - 1, vm);
+  }
+
+  inline void vmmv_m(VectorRegister vd, VectorRegister vs) {
+    vmand_mm(vd, vs, vs);
+  }
+
+  inline void vmclr_m(VectorRegister vd) {
+    vmxor_mm(vd, vd, vd);
+  }
+
+  inline void vmset_m(VectorRegister vd) {
+    vmxnor_mm(vd, vd, vd);
+  }
+
+  inline void vnot_v(VectorRegister Vd, VectorRegister Vs, VectorMask vm = unmasked) {
+    vxor_vi(Vd, Vs, -1, vm);
+  }
 
   // -------------------------------------------------------------
   // CRC32, BigInteger, String & Array Intrinsics
@@ -583,12 +697,36 @@ class MacroAssembler: public Assembler {
   void update_word_crc32(Register crc, Register v, Register tmp,
                          Register table0, Register table1, Register table2, Register table3,
                          bool upper = false);
+  void vector_update_crc32(Register crc, Register buf, Register len,
+                           Register tmp1, Register tmp2, Register tmp3, Register tmp4, Register tmp5,
+                           Register table0, Register table3);
+  void crc32_vclmul_fold_16_bytes_vectorsize_16(VectorRegister vx, VectorRegister vt,
+                                                VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4,
+                                                Register buf, Register tmp, const int STEP);
+  void crc32_vclmul_fold_16_bytes_vectorsize_16_2(VectorRegister vx, VectorRegister vy, VectorRegister vt,
+                                                  VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4,
+                                                  Register tmp);
+  void crc32_vclmul_fold_16_bytes_vectorsize_16_3(VectorRegister vx, VectorRegister vy, VectorRegister vt,
+                                                  VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4,
+                                                  Register tmp);
+  void kernel_crc32_vclmul_fold_vectorsize_16(Register crc, Register buf, Register len,
+                                              Register vclmul_table, Register tmp1, Register tmp2);
+  void crc32_vclmul_fold_to_16_bytes_vectorsize_32(VectorRegister vx, VectorRegister vy, VectorRegister vt,
+                                                   VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3, VectorRegister vtmp4);
+  void kernel_crc32_vclmul_fold_vectorsize_32(Register crc, Register buf, Register len,
+                                              Register vclmul_table, Register tmp1, Register tmp2);
+  void kernel_crc32_vclmul_fold(Register crc, Register buf, Register len,
+                                Register table0, Register table1, Register table2, Register table3,
+                                Register tmp1, Register tmp2, Register tmp3, Register tmp4, Register tmp5);
   void kernel_crc32(Register crc, Register buf, Register len,
                     Register table0, Register table1, Register table2, Register table3,
                     Register tmp1, Register tmp2, Register tmp3,
                     Register tmp4, Register tmp5, Register tmp6);
 
   // UTF-16 String & Array Intrinsics (with both JDK 19 RISC-V and JDK 8u AArch64 overloads)
+  void element_compare(Register a1, Register a2, Register result, Register cnt, Register tmp1, Register tmp2,
+                       VectorRegister vr1, VectorRegister vr2, VectorRegister vrs, bool islatin, Label &DONE,
+                       Assembler::LMUL lmul);
   void string_compare(Register str1, Register str2,
                       Register cnt1, Register cnt2, Register result,
                       Register tmp1, Register tmp2, Register tmp3,
@@ -596,6 +734,10 @@ class MacroAssembler: public Assembler {
   void string_compare(Register str1, Register str2,
                       Register cnt1, Register cnt2, Register result,
                       Register tmp1);
+  void string_compare_v(Register str1, Register str2,
+                        Register cnt1, Register cnt2, Register result,
+                        Register tmp1, Register tmp2,
+                        int encForm = UU);
 
   void string_equals(Register a1, Register a2,
                      Register result, Register cnt1,
@@ -603,6 +745,9 @@ class MacroAssembler: public Assembler {
   void string_equals(Register str1, Register str2,
                      Register cnt, Register result,
                      Register tmp1);
+  void string_equals_v(Register a1, Register a2,
+                       Register result, Register cnt,
+                       int elem_size = 2);
 
   void char_arrays_equals(Register ary1, Register ary2,
                           Register result, Register tmp1);
@@ -611,6 +756,9 @@ class MacroAssembler: public Assembler {
                      Register tmp5, Register tmp6,
                      Register result, Register cnt1,
                      int elem_size = 2);
+  void arrays_equals_v(Register a1, Register a2,
+                       Register result, Register cnt1,
+                       int elem_size = 2);
 
   void string_indexof_char_short(Register str1, Register cnt1,
                                  Register ch, Register result,
@@ -620,6 +768,10 @@ class MacroAssembler: public Assembler {
                            Register tmp1, Register tmp2,
                            Register tmp3, Register tmp4,
                            bool isL = false);
+  void string_indexof_char_v(Register str1, Register cnt1,
+                             Register ch, Register result,
+                             Register tmp1, Register tmp2,
+                             bool isL = false);
 
   void string_indexof(Register haystack, Register needle,
                       Register haystack_len, Register needle_len,
@@ -646,6 +798,9 @@ class MacroAssembler: public Assembler {
   void encode_iso_array(Register src, Register dst,
                         Register len, Register result,
                         Register tmp1, bool ascii = false);
+  void encode_iso_array_v(Register src, Register dst,
+                          Register len, Register result,
+                          Register tmp, bool ascii = false);
 
   void mul_add(Register out, Register in, Register offset,
                Register len, Register k, Register tmp);

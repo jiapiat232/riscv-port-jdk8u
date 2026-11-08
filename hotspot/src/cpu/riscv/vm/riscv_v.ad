@@ -1752,3 +1752,125 @@ instruct vlsr2L_imm(vecX dst, vecX src, immI shift)
   %}
   ins_pipe(pipe_class_default);
 %}
+
+// ------------------------------ RVV String / Array / ClearArray Intrinsics ------------------------------
+
+instruct vstring_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R14 cnt2,
+                         iRegI_R10 result, iRegP_R28 tmp1, iRegL_R29 tmp2,
+                         vecX_v2 v2, vecX_v3 v3, vecX_v4 v4, vecX_v5 v5, rFlagsReg cr)
+%{
+  predicate(UseRVV);
+  match(Set result (StrComp (Binary str1 cnt1) (Binary str2 cnt2)));
+  effect(TEMP tmp1, TEMP tmp2, USE_KILL str1, USE_KILL str2, USE_KILL cnt1, USE_KILL cnt2,
+         TEMP v2, TEMP v3, TEMP v4, TEMP v5, KILL cr);
+
+  ins_cost(250);
+  format %{ "RVV String Compare $str1,$cnt1,$str2,$cnt2 -> $result\t#@vstring_compare" %}
+
+  ins_encode %{
+    __ string_compare_v($str1$$Register, $str2$$Register,
+                        $cnt1$$Register, $cnt2$$Register, $result$$Register,
+                        $tmp1$$Register, $tmp2$$Register,
+                        MacroAssembler::UU);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct vstring_equals(iRegP_R11 str1, iRegP_R13 str2, iRegI_R14 cnt,
+                        iRegI_R10 result, vecX_v2 v2, vecX_v3 v3, vecX_v4 v4, vecX_v5 v5, rFlagsReg cr)
+%{
+  predicate(UseRVV);
+  match(Set result (StrEquals (Binary str1 str2) cnt));
+  effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt, TEMP v2, TEMP v3, TEMP v4, TEMP v5, KILL cr);
+
+  ins_cost(250);
+  format %{ "RVV String Equals $str1,$str2,$cnt -> $result\t#@vstring_equals" %}
+
+  ins_encode %{
+    __ string_equals_v($str1$$Register, $str2$$Register,
+                       $result$$Register, $cnt$$Register, 2);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct varray_equals(iRegP_R11 ary1, iRegP_R12 ary2, iRegI_R10 result,
+                       iRegP_R28 tmp1, vecX_v2 v2, vecX_v3 v3, vecX_v4 v4, vecX_v5 v5, rFlagsReg cr)
+%{
+  predicate(UseRVV);
+  match(Set result (AryEq ary1 ary2));
+  effect(USE_KILL ary1, USE_KILL ary2, TEMP tmp1, TEMP v2, TEMP v3, TEMP v4, TEMP v5, KILL cr);
+
+  ins_cost(250);
+  format %{ "RVV Array Equals $ary1,$ary2 -> $result\t#@varray_equals" %}
+
+  ins_encode %{
+    __ arrays_equals_v($ary1$$Register, $ary2$$Register,
+                       $result$$Register, $tmp1$$Register, 2);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct vstring_indexof_con1(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2,
+                              immI_1 int_cnt2, iRegI_R10 result,
+                              iRegINoSp tmp1, iRegINoSp tmp2, iRegINoSp tmp3,
+                              vecX_v4 v4, vecX_v5 v5, vecX_v6 v6, vecX_v7 v7, rFlagsReg cr)
+%{
+  predicate(UseRVV);
+  match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
+  effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1, TEMP result,
+         TEMP tmp1, TEMP tmp2, TEMP tmp3,
+         TEMP v4, TEMP v5, TEMP v6, TEMP v7, KILL cr);
+
+  ins_cost(200);
+  format %{ "RVV String IndexOf Char $str1,$cnt1,$str2,$int_cnt2 -> $result\t#@vstring_indexof_con1" %}
+
+  ins_encode %{
+    __ lhu($tmp3$$Register, Address($str2$$Register, 0));
+    __ string_indexof_char_v($str1$$Register, $cnt1$$Register,
+                             $tmp3$$Register, $result$$Register,
+                             $tmp1$$Register, $tmp2$$Register, false);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct vencode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
+                           iRegI_R10 result, iRegL_R28 tmp1,
+                           vecX_v1 v1, vecX_v2 v2, vecX_v3 v3, rFlagsReg cr)
+%{
+  predicate(UseRVV);
+  match(Set result (EncodeISOArray src (Binary dst len)));
+  effect(TEMP tmp1, USE_KILL src, USE_KILL dst, USE_KILL len,
+         TEMP v1, TEMP v2, TEMP v3, KILL cr);
+
+  ins_cost(250);
+  format %{ "RVV Encode array $src,$dst,$len -> $result\t#@vencode_iso_array" %}
+
+  ins_encode %{
+    __ encode_iso_array_v($src$$Register, $dst$$Register,
+                          $len$$Register, $result$$Register,
+                          $tmp1$$Register, false);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct vclearArray_reg_reg(iRegL_R29 cnt, iRegP_R28 base, Universe dummy,
+                             vecX_v4 v4, vecX_v5 v5, vecX_v6 v6, vecX_v7 v7)
+%{
+  predicate(UseRVV);
+  match(Set dummy (ClearArray cnt base));
+  effect(USE_KILL cnt, USE_KILL base, TEMP v4, TEMP v5, TEMP v6, TEMP v7);
+
+  ins_cost(3 * DEFAULT_COST);
+  format %{ "RVV ClearArray $cnt, $base\t#@vclearArray_reg_reg" %}
+
+  ins_encode %{
+    __ clear_array_v($base$$Register, $cnt$$Register);
+  %}
+
+  ins_pipe(pipe_class_memory);
+%}
