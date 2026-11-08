@@ -283,6 +283,13 @@ class MacroAssembler: public Assembler {
   void orrw(Register rd, Register rs1, Register rs2)  { orr(rd, rs1, rs2); addiw(rd, rd, 0); }
   void xorrw(Register rd, Register rs1, Register rs2) { xorr(rd, rs1, rs2); addiw(rd, rd, 0); }
 
+  using Assembler::andn;
+  using Assembler::orn;
+  void andn(Register Rd, Register Rs1, Register Rs2, Register tmp = t0);
+  void orn(Register Rd, Register Rs1, Register Rs2, Register tmp = t0);
+  void rolw_imm(Register dst, Register src, uint32_t shift, Register tmp = t0);
+  void rorw_imm(Register dst, Register src, uint32_t shift, Register tmp = t0);
+
   // Memory Ordering Barriers
   enum Membar_mask_bits {
     StoreStore = 0b0101,               // (pred = w   + succ = w)

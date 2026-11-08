@@ -593,6 +593,9 @@
   product(bool, UseCondCardMark, false,                                     \
           "Check for already marked card before updating card table")       \
                                                                             \
+  product(bool, MergeStores, true,                                          \
+          "Merge adjacent stores of primitive types into larger stores")    \
+                                                                            \
   develop(bool, SoftMatchFailure, trueInProduct,                            \
           "If the DFA fails to match a node, print a message and bail out") \
                                                                             \

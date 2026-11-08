@@ -615,6 +615,10 @@ struct riscv_hwprobe_t {
 #define   RISCV_HWPROBE_EXT_ZBA                  (1ULL << 3)
 #define   RISCV_HWPROBE_EXT_ZBB                  (1ULL << 4)
 #define   RISCV_HWPROBE_EXT_ZBS                  (1ULL << 5)
+#define   RISCV_HWPROBE_EXT_ZVBB                 (1ULL << 17)
+#define   RISCV_HWPROBE_EXT_ZVBC                 (1ULL << 18)
+#define   RISCV_HWPROBE_EXT_ZVKG                 (1ULL << 20)
+#define   RISCV_HWPROBE_EXT_ZVKNED               (1ULL << 21)
 #define   RISCV_HWPROBE_EXT_ZICOND               (1ULL << 35)
 #define RISCV_HWPROBE_KEY_CPUPERF_0              5
 #define   RISCV_HWPROBE_MISALIGNED_UNKNOWN       (0ULL << 0)
@@ -661,6 +665,12 @@ bool VM_Version::riscv_hwprobe() {
     if (ext & RISCV_HWPROBE_IMA_C) {
       _cpuFeatures |= CPU_RV64C;
     }
+    if (ext & RISCV_HWPROBE_IMA_V) {
+      _cpuFeatures |= CPU_RV64V;
+      if (FLAG_IS_DEFAULT(UseRVV)) {
+        FLAG_SET_DEFAULT(UseRVV, true);
+      }
+    }
     if (ext & RISCV_HWPROBE_EXT_ZBA) {
       _cpuFeatures |= CPU_ZBA;
       if (FLAG_IS_DEFAULT(UseZba)) {
@@ -683,6 +693,30 @@ bool VM_Version::riscv_hwprobe() {
       _cpuFeatures |= CPU_ZICOND;
       if (FLAG_IS_DEFAULT(UseZicond)) {
         FLAG_SET_DEFAULT(UseZicond, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZVBB) {
+      _cpuFeatures |= CPU_ZVBB;
+      if (FLAG_IS_DEFAULT(UseZvbb)) {
+        FLAG_SET_DEFAULT(UseZvbb, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZVBC) {
+      _cpuFeatures |= CPU_ZVBC;
+      if (FLAG_IS_DEFAULT(UseZvbc)) {
+        FLAG_SET_DEFAULT(UseZvbc, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZVKG) {
+      _cpuFeatures |= CPU_ZVKG;
+      if (FLAG_IS_DEFAULT(UseZvkg)) {
+        FLAG_SET_DEFAULT(UseZvkg, true);
+      }
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZVKNED) {
+      _cpuFeatures |= CPU_ZVKNED;
+      if (FLAG_IS_DEFAULT(UseZvkned)) {
+        FLAG_SET_DEFAULT(UseZvkned, true);
       }
     }
   }
@@ -719,6 +753,12 @@ void VM_Version::os_aux_features() {
     if (hwcap & (1UL << ('F' - 'A'))) _cpuFeatures |= CPU_RV64F;
     if (hwcap & (1UL << ('D' - 'A'))) _cpuFeatures |= CPU_RV64D;
     if (hwcap & (1UL << ('C' - 'A'))) _cpuFeatures |= CPU_RV64C;
+    if (hwcap & (1UL << ('V' - 'A'))) {
+      _cpuFeatures |= CPU_RV64V;
+      if (FLAG_IS_DEFAULT(UseRVV)) {
+        FLAG_SET_DEFAULT(UseRVV, true);
+      }
+    }
   }
 #endif
   riscv_hwprobe();

@@ -35,17 +35,47 @@ void VM_Version::determine_features() {
 
   os_aux_features();
 
+  if (UseRVV)    _cpuFeatures |= CPU_RV64V;
   if (UseZba)    _cpuFeatures |= CPU_ZBA;
   if (UseZbb)    _cpuFeatures |= CPU_ZBB;
   if (UseZbs)    _cpuFeatures |= CPU_ZBS;
   if (UseZicond) _cpuFeatures |= CPU_ZICOND;
 
+  if (!UseRVV) {
+    if (UseZvbb) {
+      if (!FLAG_IS_DEFAULT(UseZvbb)) warning("Zvbb instructions required UseRVV to be enabled");
+      FLAG_SET_DEFAULT(UseZvbb, false);
+    }
+    if (UseZvbc) {
+      if (!FLAG_IS_DEFAULT(UseZvbc)) warning("Zvbc instructions required UseRVV to be enabled");
+      FLAG_SET_DEFAULT(UseZvbc, false);
+    }
+    if (UseZvkg) {
+      if (!FLAG_IS_DEFAULT(UseZvkg)) warning("Zvkg instructions required UseRVV to be enabled");
+      FLAG_SET_DEFAULT(UseZvkg, false);
+    }
+    if (UseZvkned) {
+      if (!FLAG_IS_DEFAULT(UseZvkned)) warning("Zvkned instructions required UseRVV to be enabled");
+      FLAG_SET_DEFAULT(UseZvkned, false);
+    }
+  }
+
+  if (UseZvbb)   _cpuFeatures |= CPU_ZVBB;
+  if (UseZvbc)   _cpuFeatures |= CPU_ZVBC;
+  if (UseZvkg)   _cpuFeatures |= CPU_ZVKG;
+  if (UseZvkned) _cpuFeatures |= CPU_ZVKNED;
+
   static char buf[256];
-  jio_snprintf(buf, sizeof(buf), "rv64imafdc%s%s%s%s",
+  jio_snprintf(buf, sizeof(buf), "rv64imafdc%s%s%s%s%s%s%s%s%s",
+               (UseRVV    ? "v"       : ""),
                (UseZba    ? " zba"    : ""),
                (UseZbb    ? " zbb"    : ""),
                (UseZbs    ? " zbs"    : ""),
-               (UseZicond ? " zicond" : ""));
+               (UseZicond ? " zicond" : ""),
+               (UseZvbb   ? " zvbb"   : ""),
+               (UseZvbc   ? " zvbc"   : ""),
+               (UseZvkg   ? " zvkg"   : ""),
+               (UseZvkned ? " zvkned" : ""));
   _features_str = buf;
 }
 
@@ -75,26 +105,71 @@ void VM_Version::initialize() {
     FLAG_SET_DEFAULT(UseCRC32Intrinsics, true);
   }
 
-  if (UseAES) {
-    FLAG_SET_DEFAULT(UseAES, false);
+  if (UseRVV && UseZvkned && UseZvbb) {
+    if (FLAG_IS_DEFAULT(UseAES)) {
+      FLAG_SET_DEFAULT(UseAES, true);
+    }
+    if (UseAES) {
+      if (FLAG_IS_DEFAULT(UseAESIntrinsics)) {
+        FLAG_SET_DEFAULT(UseAESIntrinsics, true);
+      }
+    } else if (UseAESIntrinsics) {
+      if (!FLAG_IS_DEFAULT(UseAESIntrinsics)) {
+        warning("AES intrinsics require UseAES flag to be enabled. Intrinsics will be disabled.");
+      }
+      FLAG_SET_DEFAULT(UseAESIntrinsics, false);
+    }
+  } else {
+    if (UseAES) {
+      if (!FLAG_IS_DEFAULT(UseAES)) {
+        warning("AES instructions are not available on this CPU");
+      }
+      FLAG_SET_DEFAULT(UseAES, false);
+    }
+    if (UseAESIntrinsics) {
+      if (!FLAG_IS_DEFAULT(UseAESIntrinsics)) {
+        warning("AES intrinsics are not available on this CPU");
+      }
+      FLAG_SET_DEFAULT(UseAESIntrinsics, false);
+    }
   }
-  if (UseAESIntrinsics) {
-    FLAG_SET_DEFAULT(UseAESIntrinsics, false);
-  }
-  if (UseGHASHIntrinsics) {
+
+  if (UseRVV && UseZvkg && UseZvbb) {
+    if (FLAG_IS_DEFAULT(UseGHASHIntrinsics)) {
+      FLAG_SET_DEFAULT(UseGHASHIntrinsics, true);
+    }
+  } else if (UseGHASHIntrinsics) {
+    if (!FLAG_IS_DEFAULT(UseGHASHIntrinsics)) {
+      warning("GHASH intrinsics are not available on this CPU");
+    }
     FLAG_SET_DEFAULT(UseGHASHIntrinsics, false);
   }
+  if (FLAG_IS_DEFAULT(UseSHA)) {
+    FLAG_SET_DEFAULT(UseSHA, true);
+  }
   if (UseSHA) {
-    FLAG_SET_DEFAULT(UseSHA, false);
-  }
-  if (UseSHA1Intrinsics) {
-    FLAG_SET_DEFAULT(UseSHA1Intrinsics, false);
-  }
-  if (UseSHA256Intrinsics) {
-    FLAG_SET_DEFAULT(UseSHA256Intrinsics, false);
-  }
-  if (UseSHA512Intrinsics) {
-    FLAG_SET_DEFAULT(UseSHA512Intrinsics, false);
+    if (FLAG_IS_DEFAULT(UseSHA1Intrinsics)) {
+      FLAG_SET_DEFAULT(UseSHA1Intrinsics, true);
+    }
+    if (FLAG_IS_DEFAULT(UseSHA256Intrinsics)) {
+      FLAG_SET_DEFAULT(UseSHA256Intrinsics, true);
+    }
+    if (FLAG_IS_DEFAULT(UseSHA512Intrinsics)) {
+      FLAG_SET_DEFAULT(UseSHA512Intrinsics, true);
+    }
+    if (!(UseSHA1Intrinsics || UseSHA256Intrinsics || UseSHA512Intrinsics)) {
+      FLAG_SET_DEFAULT(UseSHA, false);
+    }
+  } else {
+    if (UseSHA1Intrinsics) {
+      FLAG_SET_DEFAULT(UseSHA1Intrinsics, false);
+    }
+    if (UseSHA256Intrinsics) {
+      FLAG_SET_DEFAULT(UseSHA256Intrinsics, false);
+    }
+    if (UseSHA512Intrinsics) {
+      FLAG_SET_DEFAULT(UseSHA512Intrinsics, false);
+    }
   }
 
 #ifdef COMPILER2
@@ -108,8 +183,25 @@ void VM_Version::initialize() {
   if (FLAG_IS_DEFAULT(AllocatePrefetchStyle)) {
     FLAG_SET_DEFAULT(AllocatePrefetchStyle, 0);
   }
-  if (FLAG_IS_DEFAULT(MaxVectorSize)) {
-    FLAG_SET_DEFAULT(MaxVectorSize, 0);
+  if (UseRVV) {
+    if (FLAG_IS_DEFAULT(MaxVectorSize)) {
+      MaxVectorSize = 16;
+    } else if (MaxVectorSize < 0) {
+      warning("MaxVectorSize must be at least 0 on this platform");
+      FLAG_SET_DEFAULT(MaxVectorSize, 16);
+    } else if (MaxVectorSize > 16) {
+      warning("MaxVectorSize must be at most 16 on this platform");
+      FLAG_SET_DEFAULT(MaxVectorSize, 16);
+    } else if (MaxVectorSize > 0 && (!is_power_of_2(MaxVectorSize) || MaxVectorSize < 8)) {
+      FLAG_SET_DEFAULT(MaxVectorSize, 0);
+    }
+  } else {
+    if (FLAG_IS_DEFAULT(MaxVectorSize)) {
+      FLAG_SET_DEFAULT(MaxVectorSize, 0);
+    } else if (MaxVectorSize > 0) {
+      warning("Disabling vectorization (UseRVV is disabled)");
+      FLAG_SET_DEFAULT(MaxVectorSize, 0);
+    }
   }
   if (FLAG_IS_DEFAULT(UseMulAddIntrinsic)) {
     FLAG_SET_DEFAULT(UseMulAddIntrinsic, true);

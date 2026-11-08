@@ -368,6 +368,16 @@ class CodeBuffer: public StackObj {
   OopRecorder  _default_oop_recorder;  // override with initialize_oop_recorder
   Arena*       _overflow_arena;
 
+  struct SharedTrampolineRequest {
+    address             _dest;
+    GrowableArray<int>* _offsets;
+    SharedTrampolineRequest() : _dest(NULL), _offsets(NULL) {}
+    SharedTrampolineRequest(address dest, GrowableArray<int>* offsets)
+      : _dest(dest), _offsets(offsets) {}
+  };
+  GrowableArray<SharedTrampolineRequest>* _shared_trampolines;
+  bool         _finalize_stubs;
+
   address      _last_insn;      // used to merge consecutive memory barriers, loads or stores.
 
   address      _decode_begin;   // start address for decode
@@ -382,6 +392,8 @@ class CodeBuffer: public StackObj {
     _oop_recorder    = NULL;
     _decode_begin    = NULL;
     _overflow_arena  = NULL;
+    _shared_trampolines = NULL;
+    _finalize_stubs  = false;
     _last_insn       = NULL;
   }
 
@@ -588,8 +600,12 @@ class CodeBuffer: public StackObj {
     _insts.relocate(at, rtype, format);
   }
 
-  // Management of overflow storage for binding of Labels.
+  // Management of overflow storage for binding of Labels and shared trampolines.
   GrowableArray<int>* create_patch_overflow();
+  bool finalize_stubs_enabled() const         { return _finalize_stubs; }
+  void set_finalize_stubs(bool f)             { _finalize_stubs = f; }
+  void share_trampoline_for(address dest, int caller_offset);
+  bool finalize_stubs();
 
   // NMethod generation
   void copy_code_and_locs_to(CodeBlob* blob) {

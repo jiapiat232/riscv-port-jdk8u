@@ -81,3 +81,15 @@
    * 模块 3：C2 `opto/` 共享优化（`does_not_escape_thread`、`compute_MemBar_redundancy`、`RotateLeft/Right`、`Min/Max`、`CopySignF/D`、`UDiv/UMod/UMulHiL` 无符号除模、`SWPointer` 溢出修复与 `PhaseChaitin::split_USE` 修复）。
    * 模块 4：RVWMO 冗余 `MemBar` 消除（`unnecessary_membar_*`）、CompressedOops 优化与动态释放 `R8(fp)` / `R27(heapbase)`。
    * 9 大经典跨版本踩坑实录（Pitfalls `#35` ~ `#43`，含 `fastdebug` `-O3` 内联符号、`release` `jniFastGetField`、JDK 8u `vfork` + `opendir` glibc `main_arena` 死锁 vs JDK 19/27 `POSIX_SPAWN`、`CopySignD` 三元匹配等）。
+
+11. [Phase 8 全栈可观测性（JFR / SA Core Dump）、C2 Wave 2 深度优化与高价值底层 Bug 复盘指南 (11-PHASE8-DIAGNOSTICS-AND-WAVE2-GUIDE.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/11-PHASE8-DIAGNOSTICS-AND-WAVE2-GUIDE.md)
+   * Phase 8A：在线 Attach 诊断工具集（35/35）、JFR 全集（434/434）与 RISC-V 64 Serviceability Agent（`libsaproc.so` + `sa-jdi.jar`）离线 Core Dump 完整移植（6/6）。
+   * Phase 8B：Ubuntu 24.04 (`noble`) QEMU 8.2.2 混合工具链升级、CodeCache Trampoline Stub 共享去重（`JDK-8280152`）、`Zicond`/`Zba`/`Zbb`/`Zbs` 宏汇编强化、SHA-1/SHA-256/SHA-512 C2 Intrinsics、RVV 1.0 自动探测。
+   * 五大高价值底层 Bug 深度复盘（`JDK-8339154` 非 4GB 对齐 `HeapBasedCompressedOops` 下 `storeImmN0` 误写 8B `xheapbase`、`Zicond` `czero.eqz`/`czero.nez` 极性反转、`generate_sha1_implCompress` 多块入口覆盖 `c_rarg0`、`K512[60]` 轮常数修正、SHA CLI 联动与 `IntrinsicPredicates` 白名单）。
+
+12. [高版本（JDK 19 ~ JDK 26）核心性能特性深度剖析与向 JDK 8u Backport 的架构边界指南 (12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md)
+   * 核心工程哲学：“对外死守 JDK 1.8 的对象模型与生态兼容性契约，对内偷师 JDK 21~26 的 C2 编译器与 RISC-V 硬件指令集优化”。
+   * 为什么 64-bit MarkWord 紧凑对象头（Project Lilliput / JEP 450 & 519）与上游原版 Project Loom（`stackChunkOop`）属于 JDK 8u 的架构禁区（四座底层大山与并发时序推演）。
+   * G1 GC（JDK 19 ~ JDK 26，Thomas Schatzl 博客全系列）深度拆解：单标记位图与并发 Scrubbing、移除 Hot Card Cache、RSet 合并、双卡表 5 色无同步写屏障（`JDK-8340827` / JEP 522）、JEP 423 Region Pinning 与末次 Mixed GC 尖峰消除（`JDK-8351405`）。
+   * C2 编译器三大重构：JEP 475 G1 Late Barrier Expansion、SuperWord（`MemPointer` + `VTransform` + 成本模型）与 `MergeStores` 相邻标量写合并（`JDK-8318446`）。
+   * Stage B（Wave 2.1 ~ 2.4）真实代码落地状态核对与后续 Phase 9/10 Backport 分级矩阵（Tier A / Tier B / Tier C）。

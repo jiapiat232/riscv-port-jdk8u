@@ -33,6 +33,9 @@ const int ConcreteRegisterImpl::max_gpr = RegisterImpl::number_of_registers << 1
 const int ConcreteRegisterImpl::max_fpr
   = ConcreteRegisterImpl::max_gpr + (FloatRegisterImpl::number_of_registers << 1);
 
+const int ConcreteRegisterImpl::max_vpr
+  = ConcreteRegisterImpl::max_fpr + (VectorRegisterImpl::number_of_registers << 2);
+
 const char* RegisterImpl::name() const {
   static const char *const names[number_of_registers] = {
     "zr", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1",
@@ -51,4 +54,14 @@ const char* FloatRegisterImpl::name() const {
     "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31"
   };
   return is_valid() ? names[encoding()] : "fnoreg";
+}
+
+const char* VectorRegisterImpl::name() const {
+  static const char *const names[number_of_registers] = {
+    "v0",  "v1",  "v2",  "v3",  "v4",  "v5",  "v6",  "v7",
+    "v8",  "v9",  "v10", "v11", "v12", "v13", "v14", "v15",
+    "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+    "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
+  };
+  return is_valid() ? names[encoding()] : "vnoreg";
 }

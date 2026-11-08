@@ -38,6 +38,7 @@
 #include "opto/mulnode.hpp"
 #include "opto/phaseX.hpp"
 #include "opto/regmask.hpp"
+#include "opto/subnode.hpp"
 
 // Portions of code courtesy of Clifford Click
 
@@ -2464,6 +2465,667 @@ uint StoreNode::hash() const {
   return NO_HASH;
 }
 
+// Class to parse array pointers, and determine if they are adjacent. We parse the form:
+//
+//   pointer =   base
+//             + constant_offset
+//             + LShiftL( ConvI2L(int_offset + int_con), int_offset_shift)
+//             + sum(other_offsets)
+//
+class ArrayPointer {
+private:
+  const bool _is_valid;          // The parsing succeeded
+  const Node* _pointer;          // The final pointer to the position in the array
+  const Node* _base;             // Base address of the array
+  const jlong _constant_offset;  // Sum of collected constant offsets
+  const Node* _int_offset;       // (optional) Offset behind LShiftL and ConvI2L
+  const jint  _int_offset_shift; // (optional) Shift value for int_offset
+  const GrowableArray<Node*>* _other_offsets; // List of other AddP offsets
+
+  ArrayPointer(const bool is_valid,
+               const Node* pointer,
+               const Node* base,
+               const jlong constant_offset,
+               const Node* int_offset,
+               const jint int_offset_shift,
+               const GrowableArray<Node*>* other_offsets) :
+      _is_valid(is_valid),
+      _pointer(pointer),
+      _base(base),
+      _constant_offset(constant_offset),
+      _int_offset(int_offset),
+      _int_offset_shift(int_offset_shift),
+      _other_offsets(other_offsets)
+  {
+    assert(_pointer != NULL, "must always have pointer");
+    assert(is_valid == (_base != NULL), "have base exactly if valid");
+    assert(is_valid == (_other_offsets != NULL), "have other_offsets exactly if valid");
+  }
+
+  static ArrayPointer make_invalid(const Node* pointer) {
+    return ArrayPointer(false, pointer, NULL, 0, NULL, 0, NULL);
+  }
+
+  static bool parse_int_offset(Node* offset, Node*& int_offset, jint& int_offset_shift) {
+    // offset = LShiftL( ConvI2L(int_offset), int_offset_shift)
+    if (offset->Opcode() == Op_LShiftL &&
+        offset->in(1)->Opcode() == Op_ConvI2L &&
+        offset->in(2)->Opcode() == Op_ConI) {
+      int_offset = offset->in(1)->in(1); // LShiftL -> ConvI2L -> int_offset
+      int_offset_shift = offset->in(2)->get_int(); // LShiftL -> int_offset_shift
+      return true;
+    }
+
+    // offset = ConvI2L(int_offset) = LShiftL( ConvI2L(int_offset), 0)
+    if (offset->Opcode() == Op_ConvI2L) {
+      int_offset = offset->in(1);
+      int_offset_shift = 0;
+      return true;
+    }
+
+    // parse failed
+    return false;
+  }
+
+public:
+  // Parse the structure above the pointer
+  static ArrayPointer make(PhaseGVN* phase, const Node* pointer) {
+    assert(phase->type(pointer)->isa_aryptr() != NULL, "must be array pointer");
+    if (!pointer->is_AddP()) { return ArrayPointer::make_invalid(pointer); }
+
+    const Node* base = pointer->in(AddPNode::Base);
+    if (base == NULL || base->is_top()) { return ArrayPointer::make_invalid(pointer); }
+
+    const int search_depth = 5;
+    Node* offsets[search_depth];
+    int count = pointer->as_AddP()->unpack_offsets(offsets, search_depth);
+
+    // We expect at least a constant each
+    if (count <= 0) { return ArrayPointer::make_invalid(pointer); }
+
+    jlong constant_offset = 0;
+    Node* int_offset = NULL;
+    jint int_offset_shift = 0;
+    GrowableArray<Node*>* other_offsets = new GrowableArray<Node*>(count);
+
+    for (int i = 0; i < count; i++) {
+      Node* offset = offsets[i];
+      if (offset->Opcode() == Op_ConI) {
+        // Constant int offset
+        constant_offset += offset->get_int();
+      } else if (offset->Opcode() == Op_ConL) {
+        // Constant long offset
+        constant_offset += offset->get_long();
+      } else if (int_offset == NULL && parse_int_offset(offset, int_offset, int_offset_shift)) {
+        // LShiftL( ConvI2L(int_offset), int_offset_shift)
+        int_offset = int_offset->uncast();
+        if (int_offset->Opcode() == Op_AddI && int_offset->in(2)->Opcode() == Op_ConI) {
+          // LShiftL( ConvI2L(int_offset + int_con), int_offset_shift)
+          constant_offset += ((jlong)int_offset->in(2)->get_int()) << int_offset_shift;
+          int_offset = int_offset->in(1);
+        }
+      } else {
+        // All others
+        other_offsets->append(offset);
+      }
+    }
+
+    return ArrayPointer(true, pointer, base, constant_offset, int_offset, int_offset_shift, other_offsets);
+  }
+
+  bool is_adjacent_to_and_before(const ArrayPointer& other, const jlong data_size) const {
+    if (!_is_valid || !other._is_valid) { return false; }
+
+    // Offset adjacent?
+    if (this->_constant_offset + data_size != other._constant_offset) { return false; }
+
+    // All other components identical?
+    if (this->_base != other._base ||
+        this->_int_offset != other._int_offset ||
+        this->_int_offset_shift != other._int_offset_shift ||
+        this->_other_offsets->length() != other._other_offsets->length()) {
+      return false;
+    }
+
+    for (int i = 0; i < this->_other_offsets->length(); i++) {
+      Node* o1 = this->_other_offsets->at(i);
+      Node* o2 = other._other_offsets->at(i);
+      if (o1 != o2) { return false; }
+    }
+
+    return true;
+  }
+};
+
+// Link together multiple stores (B/S/C/I) into a longer one.
+class MergePrimitiveArrayStores : public StackObj {
+private:
+  PhaseGVN* _phase;
+  StoreNode* _store;
+
+  enum ValueOrder {
+    OrderUnknown,     // Initial state
+    OrderConst,       // Input values are const
+    OrderPlatform,    // Platform order
+    OrderReverse,     // Reverse platform order
+    OrderNotAdjacent  // Not adjacent
+  };
+  ValueOrder _value_order;
+
+public:
+  MergePrimitiveArrayStores(PhaseGVN* phase, StoreNode* store)
+    : _phase(phase), _store(store), _value_order(OrderUnknown) {}
+
+  StoreNode* run();
+
+private:
+  bool is_compatible_store(const StoreNode* other_store) const;
+  bool is_adjacent_pair(const StoreNode* use_store, const StoreNode* def_store) const;
+  bool is_adjacent_input_pair(const Node* n1, const Node* n2, const int memory_size) const;
+  ValueOrder find_adjacent_input_value_order(const Node* n1, const Node* n2, const int memory_size) const;
+  static bool is_con_RShift(const Node* n, Node const*& base_out, jint& shift_out, PhaseGVN* phase);
+  enum CFGStatus { SuccessNoRangeCheck, SuccessWithRangeCheck, Failure };
+  static CFGStatus cfg_status_for_pair(const StoreNode* use_store, const StoreNode* def_store);
+
+  class Status {
+  private:
+    StoreNode* _found_store;
+    bool       _found_range_check;
+
+    Status(StoreNode* found_store, bool found_range_check)
+      : _found_store(found_store), _found_range_check(found_range_check) {}
+
+  public:
+    StoreNode* found_store() const { return _found_store; }
+    bool found_range_check() const { return _found_range_check; }
+    static Status make_failure() { return Status(NULL, false); }
+
+    static Status make(StoreNode* found_store, const CFGStatus cfg_status) {
+      if (cfg_status == Failure) {
+        return Status::make_failure();
+      }
+      return Status(found_store, cfg_status == SuccessWithRangeCheck);
+    }
+  };
+
+  Status find_adjacent_use_store(const StoreNode* def_store) const;
+  Status find_adjacent_def_store(const StoreNode* use_store) const;
+  Status find_use_store(const StoreNode* def_store) const;
+  Status find_def_store(const StoreNode* use_store) const;
+  Status find_use_store_unidirectional(const StoreNode* def_store) const;
+  Status find_def_store_unidirectional(const StoreNode* use_store) const;
+
+  void collect_merge_list(Node_List& merge_list) const;
+  Node* make_merged_input_value(const Node_List& merge_list);
+  StoreNode* make_merged_store(const Node_List& merge_list, Node* merged_input_value);
+};
+
+StoreNode* MergePrimitiveArrayStores::run() {
+  // Check for B/S/C/I
+  int opc = _store->Opcode();
+  if (opc != Op_StoreB && opc != Op_StoreC && opc != Op_StoreI) {
+    return NULL;
+  }
+
+  if (_store->is_top() || _store->in(MemNode::Memory)->is_top() ||
+      _store->is_unaligned_access() || _store->is_mismatched_access() ||
+      !_store->is_unordered()) {
+    return NULL;
+  }
+
+  // Only merge stores on arrays, and the stores must have the same size as the elements.
+  const TypePtr* ptr_t = _store->adr_type();
+  if (ptr_t == NULL) {
+    return NULL;
+  }
+  const TypeAryPtr* aryptr_t = ptr_t->isa_aryptr();
+  if (aryptr_t == NULL || aryptr_t->elem() == Type::BOTTOM) {
+    return NULL;
+  }
+  BasicType bt = aryptr_t->elem()->array_element_basic_type();
+  if (!is_java_primitive(bt) ||
+      type2aelembytes(bt) != _store->memory_size()) {
+    return NULL;
+  }
+
+  // The _store must be the "last" store in a chain. If we find a use we could merge with
+  // then that use or a store further down is the "last" store.
+  Status status_use = find_adjacent_use_store(_store);
+  if (status_use.found_store() != NULL) {
+    return NULL;
+  }
+
+  // Check if we can merge with at least one def, so that we have at least 2 stores to merge.
+  Status status_def = find_adjacent_def_store(_store);
+  Node* def_store = status_def.found_store();
+  if (def_store == NULL) {
+    return NULL;
+  }
+
+  // Initialize value order
+  _value_order = find_adjacent_input_value_order(def_store->in(MemNode::ValueIn),
+                                                 _store->in(MemNode::ValueIn),
+                                                 _store->memory_size());
+  assert(_value_order != OrderNotAdjacent && _value_order != OrderUnknown, "Order should be checked");
+
+  ResourceMark rm;
+  Node_List merge_list;
+  collect_merge_list(merge_list);
+
+  Node* merged_input_value = make_merged_input_value(merge_list);
+  if (merged_input_value == NULL) { return NULL; }
+
+  StoreNode* merged_store = make_merged_store(merge_list, merged_input_value);
+  return merged_store;
+}
+
+// Check compatibility between _store and other_store.
+bool MergePrimitiveArrayStores::is_compatible_store(const StoreNode* other_store) const {
+  int opc = _store->Opcode();
+  assert(opc == Op_StoreB || opc == Op_StoreC || opc == Op_StoreI, "precondition");
+  assert(_store->adr_type()->isa_aryptr() != NULL, "must be array store");
+
+  if (other_store == NULL ||
+      other_store->is_top() ||
+      other_store->in(MemNode::Memory)->is_top() ||
+      _store->Opcode() != other_store->Opcode() ||
+      other_store->is_unaligned_access() ||
+      other_store->is_mismatched_access() ||
+      !other_store->is_unordered() ||
+      other_store->adr_type() == NULL ||
+      other_store->adr_type()->isa_aryptr() == NULL ||
+      other_store->adr_type()->is_aryptr()->elem() == Type::BOTTOM) {
+    return false;
+  }
+
+  // Check that the size of the stores, and the array elements are all the same.
+  const TypeAryPtr* aryptr_t1 = _store->adr_type()->is_aryptr();
+  const TypeAryPtr* aryptr_t2 = other_store->adr_type()->is_aryptr();
+  BasicType aryptr_bt1 = aryptr_t1->elem()->array_element_basic_type();
+  BasicType aryptr_bt2 = aryptr_t2->elem()->array_element_basic_type();
+  if (!is_java_primitive(aryptr_bt1) || !is_java_primitive(aryptr_bt2)) {
+    return false;
+  }
+  int size1 = type2aelembytes(aryptr_bt1);
+  int size2 = type2aelembytes(aryptr_bt2);
+  if (size1 != size2 ||
+      size1 != _store->memory_size() ||
+      _store->memory_size() != other_store->memory_size()) {
+    return false;
+  }
+  return true;
+}
+
+bool MergePrimitiveArrayStores::is_adjacent_pair(const StoreNode* use_store, const StoreNode* def_store) const {
+  if (!is_adjacent_input_pair(def_store->in(MemNode::ValueIn),
+                              use_store->in(MemNode::ValueIn),
+                              def_store->memory_size())) {
+    return false;
+  }
+
+  ResourceMark rm;
+  ArrayPointer array_pointer_use = ArrayPointer::make(_phase, use_store->in(MemNode::Address));
+  ArrayPointer array_pointer_def = ArrayPointer::make(_phase, def_store->in(MemNode::Address));
+  if (!array_pointer_def.is_adjacent_to_and_before(array_pointer_use, use_store->memory_size())) {
+    return false;
+  }
+
+  return true;
+}
+
+// Check input values n1 and n2 can be merged and return the value order
+MergePrimitiveArrayStores::ValueOrder MergePrimitiveArrayStores::find_adjacent_input_value_order(const Node* n1, const Node* n2,
+                                                                                                 const int memory_size) const {
+  // Pattern: [n1 = ConI, n2 = ConI]
+  if (n1->Opcode() == Op_ConI && n2->Opcode() == Op_ConI) {
+    return OrderConst;
+  }
+
+  Node const* base_n2;
+  jint shift_n2;
+  if (!is_con_RShift(n2, base_n2, shift_n2, _phase)) {
+    return OrderNotAdjacent;
+  }
+  Node const* base_n1;
+  jint shift_n1;
+  if (!is_con_RShift(n1, base_n1, shift_n1, _phase)) {
+    return OrderNotAdjacent;
+  }
+
+  int bits_per_store = memory_size * 8;
+  jint diff = (shift_n1 >= shift_n2) ? (shift_n1 - shift_n2) : (shift_n2 - shift_n1);
+  if (base_n1 != base_n2 ||
+      diff != bits_per_store ||
+      shift_n1 % bits_per_store != 0) {
+    return OrderNotAdjacent;
+  }
+
+#ifdef VM_LITTLE_ENDIAN
+  return shift_n1 < shift_n2 ? OrderPlatform : OrderReverse;
+#else
+  return shift_n1 > shift_n2 ? OrderPlatform : OrderReverse;
+#endif
+}
+
+bool MergePrimitiveArrayStores::is_adjacent_input_pair(const Node* n1, const Node* n2, const int memory_size) const {
+  ValueOrder input_value_order = find_adjacent_input_value_order(n1, n2, memory_size);
+
+  switch (input_value_order) {
+    case OrderNotAdjacent:
+      return false;
+    case OrderReverse:
+      if (memory_size != 1 ||
+          !Matcher::match_rule_supported(Op_ReverseBytesS) ||
+          !Matcher::match_rule_supported(Op_ReverseBytesI) ||
+          !Matcher::match_rule_supported(Op_ReverseBytesL)) {
+        return false;
+      }
+      // fall-through
+    case OrderConst:
+    case OrderPlatform:
+      if (_value_order == OrderUnknown) {
+        return true;
+      }
+      return _value_order == input_value_order;
+    case OrderUnknown:
+    default:
+      ShouldNotReachHere();
+  }
+  return false;
+}
+
+// Detect pattern: n = base_out >> shift_out
+bool MergePrimitiveArrayStores::is_con_RShift(const Node* n, Node const*& base_out, jint& shift_out, PhaseGVN* phase) {
+  assert(n != NULL, "precondition");
+
+  int opc = n->Opcode();
+  if (opc == Op_ConvL2I) {
+    n = n->in(1);
+    opc = n->Opcode();
+  }
+
+  if ((opc == Op_RShiftI ||
+       opc == Op_RShiftL ||
+       opc == Op_URShiftI ||
+       opc == Op_URShiftL) &&
+      n->in(2)->Opcode() == Op_ConI) {
+    base_out = n->in(1);
+    shift_out = n->in(2)->get_int();
+    // The shift must be positive:
+    return shift_out >= 0;
+  }
+
+  if (phase->type(n)->isa_int()  != NULL ||
+      phase->type(n)->isa_long() != NULL) {
+    // (base >> 0)
+    base_out = n;
+    shift_out = 0;
+    return true;
+  }
+  return false;
+}
+
+// Check if there is nothing between the two stores, except optionally a RangeCheck leading to an uncommon trap.
+MergePrimitiveArrayStores::CFGStatus MergePrimitiveArrayStores::cfg_status_for_pair(const StoreNode* use_store, const StoreNode* def_store) {
+  assert(use_store->in(MemNode::Memory) == def_store, "use-def relationship");
+
+  Node* ctrl_use = use_store->in(MemNode::Control);
+  Node* ctrl_def = def_store->in(MemNode::Control);
+  if (ctrl_use == NULL || ctrl_def == NULL) {
+    return Failure;
+  }
+
+  if (ctrl_use == ctrl_def) {
+    // Same ctrl -> no RangeCheck in between.
+    // Check: use_store must be the only use of def_store.
+    if (def_store->outcnt() > 1) {
+      return Failure;
+    }
+    return SuccessNoRangeCheck;
+  }
+
+  // Different ctrl -> could have RangeCheck in between.
+  // Check: 1. def_store only has these uses: use_store and MergeMem for uncommon trap, and
+  //        2. ctrl separated by RangeCheck.
+  if (def_store->outcnt() != 2) {
+    return Failure; // Cannot have exactly these uses: use_store and MergeMem for uncommon trap.
+  }
+  int use_store_out_idx = def_store->raw_out(0) == use_store ? 0 : 1;
+  Node* merge_mem = def_store->raw_out(1 - use_store_out_idx)->isa_MergeMem();
+  if (merge_mem == NULL ||
+      merge_mem->outcnt() != 1) {
+    return Failure; // Does not have MergeMem for uncommon trap.
+  }
+  if ((ctrl_use->Opcode() != Op_IfTrue && ctrl_use->Opcode() != Op_IfFalse) ||
+      !ctrl_use->in(0)->is_If() ||
+      ctrl_use->in(0)->outcnt() != 2) {
+    return Failure; // Not IfProj.
+  }
+  IfNode* iff = ctrl_use->in(0)->as_If();
+  Node* range = NULL;
+  Node* index = NULL;
+  jint offset = 0;
+  if (!iff->is_range_check(range, index, offset)) {
+    return Failure; // Not RangeCheck.
+  }
+  ProjNode* other_proj = iff->proj_out(1 - ctrl_use->as_Proj()->_con);
+  Node* trap = merge_mem->unique_out();
+  if (other_proj == NULL ||
+      !other_proj->is_uncommon_trap_proj(Deoptimization::Reason_range_check) ||
+      other_proj->unique_ctrl_out() != trap ||
+      iff->in(0) != ctrl_def) {
+    return Failure; // Not RangeCheck with merge_mem leading to uncommon trap.
+  }
+
+  return SuccessWithRangeCheck;
+}
+
+MergePrimitiveArrayStores::Status MergePrimitiveArrayStores::find_adjacent_use_store(const StoreNode* def_store) const {
+  Status status_use = find_use_store(def_store);
+  StoreNode* use_store = status_use.found_store();
+  if (use_store != NULL && !is_adjacent_pair(use_store, def_store)) {
+    return Status::make_failure();
+  }
+  return status_use;
+}
+
+MergePrimitiveArrayStores::Status MergePrimitiveArrayStores::find_adjacent_def_store(const StoreNode* use_store) const {
+  Status status_def = find_def_store(use_store);
+  StoreNode* def_store = status_def.found_store();
+  if (def_store != NULL && !is_adjacent_pair(use_store, def_store)) {
+    return Status::make_failure();
+  }
+  return status_def;
+}
+
+MergePrimitiveArrayStores::Status MergePrimitiveArrayStores::find_use_store(const StoreNode* def_store) const {
+  Status status_use = find_use_store_unidirectional(def_store);
+
+#ifdef ASSERT
+  StoreNode* use_store = status_use.found_store();
+  if (use_store != NULL) {
+    Status status_def = find_def_store_unidirectional(use_store);
+    assert(status_def.found_store() == def_store &&
+           status_def.found_range_check() == status_use.found_range_check(),
+           "find_use_store and find_def_store must be symmetric");
+  }
+#endif
+
+  return status_use;
+}
+
+MergePrimitiveArrayStores::Status MergePrimitiveArrayStores::find_def_store(const StoreNode* use_store) const {
+  Status status_def = find_def_store_unidirectional(use_store);
+
+#ifdef ASSERT
+  StoreNode* def_store = status_def.found_store();
+  if (def_store != NULL) {
+    Status status_use = find_use_store_unidirectional(def_store);
+    assert(status_use.found_store() == use_store &&
+           status_use.found_range_check() == status_def.found_range_check(),
+           "find_use_store and find_def_store must be symmetric");
+  }
+#endif
+
+  return status_def;
+}
+
+MergePrimitiveArrayStores::Status MergePrimitiveArrayStores::find_use_store_unidirectional(const StoreNode* def_store) const {
+  assert(is_compatible_store(def_store), "precondition: must be compatible with _store");
+
+  for (DUIterator_Fast imax, i = def_store->fast_outs(imax); i < imax; i++) {
+    StoreNode* use_store = def_store->fast_out(i)->isa_Store();
+    if (is_compatible_store(use_store)) {
+      return Status::make(use_store, cfg_status_for_pair(use_store, def_store));
+    }
+  }
+
+  return Status::make_failure();
+}
+
+MergePrimitiveArrayStores::Status MergePrimitiveArrayStores::find_def_store_unidirectional(const StoreNode* use_store) const {
+  assert(is_compatible_store(use_store), "precondition: must be compatible with _store");
+
+  StoreNode* def_store = use_store->in(MemNode::Memory)->isa_Store();
+  if (!is_compatible_store(def_store)) {
+    return Status::make_failure();
+  }
+
+  return Status::make(def_store, cfg_status_for_pair(use_store, def_store));
+}
+
+void MergePrimitiveArrayStores::collect_merge_list(Node_List& merge_list) const {
+  // The merged store can be at most 8 bytes.
+  const uint merge_list_max_size = 8 / _store->memory_size();
+  assert(merge_list_max_size >= 2 &&
+         merge_list_max_size <= 8 &&
+         is_power_of_2(merge_list_max_size),
+         "must be 2, 4 or 8");
+
+  // Traverse up the chain of adjacent def stores.
+  StoreNode* current = _store;
+  merge_list.push(current);
+  while (current != NULL && merge_list.size() < merge_list_max_size) {
+    Status status = find_adjacent_def_store(current);
+    current = status.found_store();
+    if (current != NULL) {
+      merge_list.push(current);
+
+      // We can have at most one RangeCheck.
+      if (status.found_range_check()) {
+        break;
+      }
+    }
+  }
+
+  // Truncate the merge_list to a power of 2.
+  const uint pow2size = 1U << log2_intptr((uintptr_t)merge_list.size());
+  assert(pow2size >= 2, "must be merging at least 2 stores");
+  while (merge_list.size() > pow2size) { merge_list.pop(); }
+}
+
+// Merge the input values of the smaller stores to a single larger input value.
+Node* MergePrimitiveArrayStores::make_merged_input_value(const Node_List& merge_list) {
+  int new_memory_size = _store->memory_size() * merge_list.size();
+  Node* first = merge_list.at(merge_list.size()-1);
+  Node* merged_input_value = NULL;
+  if (_store->in(MemNode::ValueIn)->Opcode() == Op_ConI) {
+    assert(_value_order == OrderConst, "must match");
+    // Pattern: [ConI, ConI, ...] -> new constant
+    jlong con = 0;
+    jlong bits_per_store = _store->memory_size() * 8;
+    jlong mask = (((jlong)1) << bits_per_store) - 1;
+    for (uint i = 0; i < merge_list.size(); i++) {
+      jlong con_i = merge_list.at(i)->in(MemNode::ValueIn)->get_int();
+#ifdef VM_LITTLE_ENDIAN
+      con = con << bits_per_store;
+      con = con | (mask & con_i);
+#else // VM_LITTLE_ENDIAN
+      con_i = (mask & con_i) << (i * bits_per_store);
+      con = con | con_i;
+#endif // VM_LITTLE_ENDIAN
+    }
+    merged_input_value = _phase->longcon(con);
+  } else {
+    assert(_value_order == OrderPlatform || _value_order == OrderReverse, "must match");
+    // Pattern: [base >> 24, base >> 16, base >> 8, base] -> base
+    //             |                                  |
+    //           _store                             first
+    //
+    Node* hi = _store->in(MemNode::ValueIn);
+    Node* lo = first->in(MemNode::ValueIn);
+#ifndef VM_LITTLE_ENDIAN
+    // `_store` and `first` are swapped in the diagram above
+    { Node* tmp = hi; hi = lo; lo = tmp; }
+#endif // !VM_LITTLE_ENDIAN
+    if (_value_order == OrderReverse) {
+      Node* tmp = hi; hi = lo; lo = tmp;
+    }
+    Node const* hi_base;
+    jint hi_shift;
+    bool is_true = is_con_RShift(hi, hi_base, hi_shift, _phase);
+    assert(is_true, "must detect con RShift");
+    Node const* lo_base;
+    jint lo_shift;
+    is_true = is_con_RShift(lo, lo_base, lo_shift, _phase);
+    assert(is_true, "must detect lo base");
+    if (lo_shift != 0 || lo_base != hi_base) {
+      return NULL;
+    }
+    merged_input_value = (Node*)lo_base;
+  }
+
+  if (_phase->type(merged_input_value)->isa_long() != NULL && new_memory_size <= 4) {
+    merged_input_value = _phase->transform(new (_phase->C) ConvL2INode(merged_input_value));
+  }
+
+  assert((_phase->type(merged_input_value)->isa_int() != NULL && new_memory_size <= 4) ||
+         (_phase->type(merged_input_value)->isa_long() != NULL && new_memory_size == 8),
+         "merged_input_value is either int or long, and new_memory_size is small enough");
+
+  if (_value_order == OrderReverse) {
+    assert(_store->memory_size() == 1, "only implemented for bytes");
+    if (new_memory_size == 8) {
+      merged_input_value = _phase->transform(new (_phase->C) ReverseBytesLNode(NULL, merged_input_value));
+    } else if (new_memory_size == 4) {
+      merged_input_value = _phase->transform(new (_phase->C) ReverseBytesINode(NULL, merged_input_value));
+    } else {
+      assert(new_memory_size == 2, "sanity check");
+      merged_input_value = _phase->transform(new (_phase->C) ReverseBytesSNode(NULL, merged_input_value));
+    }
+  }
+  return merged_input_value;
+}
+
+StoreNode* MergePrimitiveArrayStores::make_merged_store(const Node_List& merge_list, Node* merged_input_value) {
+  Node* first_store = merge_list.at(merge_list.size()-1);
+  Node* last_ctrl   = _store->in(MemNode::Control); // after (optional) RangeCheck
+  Node* first_mem   = first_store->in(MemNode::Memory);
+  Node* first_adr   = first_store->in(MemNode::Address);
+
+  const TypePtr* new_adr_type = _store->adr_type();
+
+  int new_memory_size = _store->memory_size() * merge_list.size();
+  BasicType bt = T_ILLEGAL;
+  switch (new_memory_size) {
+    case 2: bt = T_SHORT; break;
+    case 4: bt = T_INT;   break;
+    case 8: bt = T_LONG;  break;
+  }
+
+  StoreNode* merged_store = StoreNode::make(*_phase, last_ctrl, first_mem, first_adr,
+                                            new_adr_type, merged_input_value, bt, MemNode::unordered);
+
+  // Marking the store mismatched is sufficient to prevent reordering, since array stores
+  // are all on the same slice. Hence, we need no barriers.
+  merged_store->set_mismatched_access();
+
+  // Constants above may now also be packed -> put candidate on worklist
+  _phase->is_IterGVN()->_worklist.push(first_mem);
+
+  return merged_store;
+}
+
 //------------------------------Ideal------------------------------------------
 // Change back-to-back Store(, p, x) -> Store(m, p, y) to Store(m, p, x).
 // When a store immediately follows a relevant allocation/initialization,
@@ -2524,6 +3186,16 @@ Node *StoreNode::Ideal(PhaseGVN *phase, bool can_reshape) {
         mem = MergeMemNode::make(phase->C, mem);
         return mem;             // fold me away
       }
+    }
+  }
+
+  if (can_reshape && MergeStores && NOT_RISCV(true) RISCV_ONLY(!AvoidUnalignedAccesses)) {
+    if (phase->C->is_post_loop_opts_phase()) {
+      MergePrimitiveArrayStores merge(phase, this);
+      Node* progress = merge.run();
+      if (progress != NULL) { return progress; }
+    } else {
+      phase->C->record_for_post_loop_opts_igvn(this);
     }
   }
 

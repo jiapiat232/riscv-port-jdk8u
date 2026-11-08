@@ -49,7 +49,9 @@ else
 endif
 
 ifeq ($(ARCH), riscv)
-  SOURCES.AD += $(call altsrc-replace,$(HS_COMMON_SRC)/cpu/$(ARCH)/vm/riscv_b.ad)
+  SOURCES.AD += \
+    $(call altsrc-replace,$(HS_COMMON_SRC)/cpu/$(ARCH)/vm/riscv_b.ad) \
+    $(call altsrc-replace,$(HS_COMMON_SRC)/cpu/$(ARCH)/vm/riscv_v.ad)
 endif
 
 EXEC	= $(OUTDIR)/adlc

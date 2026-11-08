@@ -46,47 +46,66 @@ public class JInfo {
             usage(1); // no arguments
         }
 
-        boolean useSA = true;
-        String arg1 = args[0];
-        if (arg1.startsWith("-")) {
-            if (arg1.equals("-flags") ||
-                arg1.equals("-sysprops")) {
-                // SA JInfo needs <pid> or <server> or
-                // (<executable> and <code file>). So, total
-                // argument count including option has to 2 or 3.
-                if (args.length != 2 && args.length != 3) {
-                    usage(1);
-                }
-            } else if (arg1.equals("-flag")) {
-                // do not use SA, use attach-on-demand
-                useSA = false;
-            } else {
-                // unknown option or -h or -help, print help
-                int exit;
-                if (arg1.equals("-help") || arg1.equals("-h")) {
-                    exit = 0;
-                } else {
-                    exit = 1;
-                }
-                usage(exit);
+        boolean useSA = false;
+        boolean doFlag = false;
+        boolean doFlags = false;
+        boolean doSysprops = false;
+        int optionCount = 0;
+
+        while (optionCount < args.length) {
+            String arg = args[optionCount];
+            if (!arg.startsWith("-")) {
+                break;
             }
+            optionCount++;
+            if (arg.equals("-help") || arg.equals("-h") || arg.equals("-?")) {
+                usage(0);
+            } else if (arg.equals("-F")) {
+                useSA = true;
+            } else if (arg.equals("-flags")) {
+                doFlags = true;
+            } else if (arg.equals("-sysprops")) {
+                doSysprops = true;
+            } else if (arg.equals("-flag")) {
+                doFlag = true;
+                break;
+            } else {
+                usage(1);
+            }
+        }
+
+        if (doFlag) {
+            if (args.length - optionCount != 2) {
+                usage(1);
+            }
+            String option = args[optionCount];
+            String pid = args[optionCount + 1];
+            flag(pid, option);
+            return;
+        }
+
+        int paramCount = args.length - optionCount;
+        if (paramCount == 0 || paramCount > 2) {
+            usage(1);
+        }
+        if (paramCount == 2 || !args[optionCount].matches("[0-9]+")) {
+            useSA = true;
         }
 
         if (useSA) {
             runTool(args);
         } else {
-            if (args.length == 3) {
-                String pid = args[2];
-                String option = args[1];
-                flag(pid, option);
+            String pid = args[optionCount];
+            if (doFlags) {
+                flags(pid);
+            } else if (doSysprops) {
+                sysprops(pid);
             } else {
-                int exit;
-                if (arg1.equals("-help") || arg1.equals("-h")) {
-                    exit = 0;
-                } else {
-                    exit = 1;
-                }
-                usage(exit);
+                sysprops(pid);
+                System.out.println();
+                flags(pid);
+                System.out.println();
+                commandLine(pid);
             }
         }
     }
@@ -153,6 +172,26 @@ public class JInfo {
         drain(vm, in);
     }
 
+    private static void flags(String pid) throws IOException {
+        HotSpotVirtualMachine vm = (HotSpotVirtualMachine) attach(pid);
+        InputStream in = vm.executeJCmd("VM.flags");
+        System.out.print("VM Flags: ");
+        drain(vm, in);
+    }
+
+    private static void commandLine(String pid) throws IOException {
+        HotSpotVirtualMachine vm = (HotSpotVirtualMachine) attach(pid);
+        InputStream in = vm.executeJCmd("VM.command_line");
+        drain(vm, in);
+    }
+
+    private static void sysprops(String pid) throws IOException {
+        HotSpotVirtualMachine vm = (HotSpotVirtualMachine) attach(pid);
+        InputStream in = vm.executeJCmd("VM.system_properties");
+        System.out.println("Java System Properties:");
+        drain(vm, in);
+    }
+
     // Attach to <pid>, exiting if we fail to attach
     private static VirtualMachine attach(String pid) {
         try {
@@ -210,13 +249,16 @@ public class JInfo {
             System.err.println("    <no option>          to print both of the above");
             System.err.println("    -h | -help           to print this help message");
         } else {
-            System.err.println("    jinfo <option> <pid>");
+            System.err.println("    jinfo [option] <pid>");
             System.err.println("       (to connect to a running process)");
             System.err.println("");
             System.err.println("where <option> is one of:");
             System.err.println("    -flag <name>         to print the value of the named VM flag");
             System.err.println("    -flag [+|-]<name>    to enable or disable the named VM flag");
             System.err.println("    -flag <name>=<value> to set the named VM flag to the given value");
+            System.err.println("    -flags               to print VM flags");
+            System.err.println("    -sysprops            to print Java system properties");
+            System.err.println("    <no option>          to print both of the above");
             System.err.println("    -h | -help           to print this help message");
         }
 

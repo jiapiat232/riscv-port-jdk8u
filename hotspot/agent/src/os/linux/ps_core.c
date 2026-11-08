@@ -102,7 +102,7 @@ static void core_release(struct ps_prochandle* ph) {
   }
 }
 
-static map_info* allocate_init_map(int fd, off_t offset, uintptr_t vaddr, size_t memsz) {
+static map_info* allocate_init_map(int fd, off_t offset, uintptr_t vaddr, size_t memsz, uint32_t flags) {
   map_info* map;
   if ( (map = (map_info*) calloc(1, sizeof(map_info))) == NULL) {
     print_debug("can't allocate memory for map_info\n");
@@ -114,14 +114,15 @@ static map_info* allocate_init_map(int fd, off_t offset, uintptr_t vaddr, size_t
   map->offset = offset;
   map->vaddr  = vaddr;
   map->memsz  = memsz;
+  map->flags  = flags;
   return map;
 }
 
 // add map info with given fd, offset, vaddr and memsz
 static map_info* add_map_info(struct ps_prochandle* ph, int fd, off_t offset,
-                             uintptr_t vaddr, size_t memsz) {
+                             uintptr_t vaddr, size_t memsz, uint32_t flags) {
   map_info* map;
-  if ((map = allocate_init_map(fd, offset, vaddr, memsz)) == NULL) {
+  if ((map = allocate_init_map(fd, offset, vaddr, memsz, flags)) == NULL) {
     return NULL;
   }
 
@@ -138,7 +139,7 @@ static map_info* add_class_share_map_info(struct ps_prochandle* ph, off_t offset
                              uintptr_t vaddr, size_t memsz) {
   map_info* map;
   if ((map = allocate_init_map(ph->core->classes_jsa_fd,
-                               offset, vaddr, memsz)) == NULL) {
+                               offset, vaddr, memsz, PF_R)) == NULL) {
     return NULL;
   }
 
@@ -540,7 +541,7 @@ static ps_prochandle_ops core_ops = {
 };
 
 // read regs and create thread from NT_PRSTATUS entries from core file
-static bool core_handle_prstatus(struct ps_prochandle* ph, const char* buf, size_t nbytes) {
+static bool core_handle_prstatus(struct ps_prochandle* ph, const char* buf, size_t nbytes, bool match_arch) {
    // we have to read prstatus_t from buf
    // assert(nbytes == sizeof(prstaus_t), "size mismatch on prstatus_t");
    prstatus_t* prstat = (prstatus_t*) buf;
@@ -550,8 +551,12 @@ static bool core_handle_prstatus(struct ps_prochandle* ph, const char* buf, size
    if((newthr = add_thread_info(ph, (pthread_t) -1,  prstat->pr_pid)) == NULL)
       return false;
 
-   // copy regs
-   memcpy(&newthr->regs, prstat->pr_reg, sizeof(struct user_regs_struct));
+   // copy regs only when core ELF machine matches target architecture
+   if (match_arch) {
+      memcpy(&newthr->regs, prstat->pr_reg, sizeof(struct user_regs_struct));
+   } else {
+      memset(&newthr->regs, 0, sizeof(struct user_regs_struct));
+   }
 
    if (is_debug()) {
       print_debug("integer regset\n");
@@ -605,11 +610,17 @@ static bool core_handle_prstatus(struct ps_prochandle* ph, const char* buf, size
 
 #define ROUNDUP(x, y)  ((((x)+((y)-1))/(y))*(y))
 
+#ifndef NT_FILE
+#define NT_FILE 0x46494c45
+#endif
+
 // read NT_PRSTATUS entries from core NOTE segment
-static bool core_handle_note(struct ps_prochandle* ph, ELF_PHDR* note_phdr) {
+static bool core_handle_note(struct ps_prochandle* ph, ELF_PHDR* note_phdr, ELF_EHDR* core_ehdr, ELF_EHDR* exec_ehdr) {
    char* buf = NULL;
    char* p = NULL;
    size_t size = note_phdr->p_filesz;
+   bool match_arch = (core_ehdr->e_machine == exec_ehdr->e_machine);
+   uintptr_t nt_file_exec_base = 0L;
 
    // we are interested in just prstatus entries. we will ignore the rest.
    // Advance the seek pointer to the start of the PT_NOTE data
@@ -639,7 +650,7 @@ static bool core_handle_note(struct ps_prochandle* ph, ELF_PHDR* note_phdr) {
                                    notep->n_type, notep->n_descsz);
 
       if (notep->n_type == NT_PRSTATUS) {
-        if (core_handle_prstatus(ph, descdata, notep->n_descsz) != true) {
+        if (core_handle_prstatus(ph, descdata, notep->n_descsz, match_arch) != true) {
           return false;
         }
       } else if (notep->n_type == NT_AUXV) {
@@ -654,8 +665,30 @@ static bool core_handle_note(struct ps_prochandle* ph, ELF_PHDR* note_phdr) {
           }
           auxv++;
         }
+      } else if (notep->n_type == NT_FILE && notep->n_descsz >= 2 * sizeof(uintptr_t)) {
+        uintptr_t count = ((uintptr_t*)descdata)[0];
+        uintptr_t* entries = ((uintptr_t*)descdata) + 2;
+        const char* filenames = (const char*)(entries + count * 3);
+        const char* desc_end = descdata + notep->n_descsz;
+        uintptr_t idx;
+        for (idx = 0; idx < count && filenames < desc_end; idx++) {
+          uintptr_t start = entries[idx * 3];
+          uintptr_t file_ofs = entries[idx * 3 + 2];
+          size_t fn_len = strnlen(filenames, desc_end - filenames);
+          if (file_ofs == 0 && nt_file_exec_base == 0L) {
+            if ((fn_len >= 5 && strcmp(filenames + fn_len - 5, "/java") == 0) ||
+                (fn_len >= 9 && strcmp(filenames + fn_len - 9, "/java.bin") == 0)) {
+              nt_file_exec_base = start;
+            }
+          }
+          filenames += fn_len + 1;
+        }
       }
       p = descdata + ROUNDUP(notep->n_descsz, 4);
+   }
+
+   if (!match_arch && nt_file_exec_base != 0L) {
+      ph->core->dynamic_addr = nt_file_exec_base + exec_ehdr->e_entry;
    }
 
    free(buf);
@@ -667,7 +700,7 @@ err:
 }
 
 // read all segments from core file
-static bool read_core_segments(struct ps_prochandle* ph, ELF_EHDR* core_ehdr) {
+static bool read_core_segments(struct ps_prochandle* ph, ELF_EHDR* core_ehdr, ELF_EHDR* exec_ehdr) {
    int i = 0;
    ELF_PHDR* phbuf = NULL;
    ELF_PHDR* core_php = NULL;
@@ -701,7 +734,7 @@ static bool read_core_segments(struct ps_prochandle* ph, ELF_EHDR* core_ehdr) {
     for (core_php = phbuf, i = 0; i < core_ehdr->e_phnum; i++) {
       switch (core_php->p_type) {
          case PT_NOTE:
-            if (core_handle_note(ph, core_php) != true) {
+            if (core_handle_note(ph, core_php, core_ehdr, exec_ehdr) != true) {
               goto err;
             }
             break;
@@ -709,7 +742,7 @@ static bool read_core_segments(struct ps_prochandle* ph, ELF_EHDR* core_ehdr) {
          case PT_LOAD: {
             if (core_php->p_filesz != 0) {
                if (add_map_info(ph, ph->core->core_fd, core_php->p_offset,
-                  core_php->p_vaddr, core_php->p_filesz) == NULL) goto err;
+                  core_php->p_vaddr, core_php->p_filesz, core_php->p_flags) == NULL) goto err;
             }
             break;
          }
@@ -748,9 +781,14 @@ static bool read_lib_segments(struct ps_prochandle* ph, int lib_fd, ELF_EHDR* li
 
       if (existing_map == NULL){
         if (add_map_info(ph, lib_fd, lib_php->p_offset,
-                          target_vaddr, lib_php->p_memsz) == NULL) {
+                          target_vaddr, lib_php->p_memsz, lib_php->p_flags) == NULL) {
           goto err;
         }
+      } else if (lib_php->p_flags != existing_map->flags) {
+        // Access flags for this memory region are different between the library
+        // and coredump. It might be caused by mprotect() call at runtime.
+        // We should respect the coredump.
+        continue;
       } else {
         // Coredump stores value of p_memsz elf field
         // rounded up to page boundary.
@@ -819,16 +857,21 @@ static uintptr_t read_exec_segments(struct ps_prochandle* ph, ELF_EHDR* exec_ehd
          case PT_LOAD: {
             // add only non-writable segments of non-zero filesz
             if (!(exec_php->p_flags & PF_W) && exec_php->p_filesz != 0) {
-               if (add_map_info(ph, ph->core->exec_fd, exec_php->p_offset, exec_php->p_vaddr, exec_php->p_filesz) == NULL) goto err;
+               if (add_map_info(ph, ph->core->exec_fd, exec_php->p_offset, exec_php->p_vaddr, exec_php->p_filesz, exec_php->p_flags) == NULL) goto err;
             }
             break;
          }
 
          // read the interpreter and it's segments
          case PT_INTERP: {
-            char interp_name[BUF_SIZE];
+            char interp_name[BUF_SIZE + 1];
+            size_t interp_len = MIN(exec_php->p_filesz, BUF_SIZE);
 
-            pread(ph->core->exec_fd, interp_name, MIN(exec_php->p_filesz, BUF_SIZE), exec_php->p_offset);
+            if (pread(ph->core->exec_fd, interp_name, interp_len, exec_php->p_offset) != (ssize_t)interp_len) {
+               print_debug("Unable to read in the ELF interpreter\n");
+               goto err;
+            }
+            interp_name[interp_len] = '\0';
             print_debug("ELF interpreter %s\n", interp_name);
             // read interpreter segments as well
             if ((ph->core->interp_fd = pathmap_open(interp_name)) < 0) {
@@ -1104,8 +1147,24 @@ struct ps_prochandle* Pgrab_core(const char* exec_file, const char* core_file) {
     goto err;
   }
 
+#if defined(riscv64)
+  if (exec_ehdr.e_machine != EM_RISCV) {
+    char bin_path[BUF_SIZE];
+    snprintf(bin_path, sizeof(bin_path), "%s.bin", exec_file);
+    int bin_fd = open(bin_path, O_RDONLY);
+    if (bin_fd >= 0) {
+      close(ph->core->exec_fd);
+      ph->core->exec_fd = bin_fd;
+      if (read_elf_header(ph->core->exec_fd, &exec_ehdr) != true ||
+          ((exec_ehdr.e_type != ET_EXEC) && (exec_ehdr.e_type != ET_DYN))) {
+        goto err;
+      }
+    }
+  }
+#endif
+
   // process core file segments
-  if (read_core_segments(ph, &core_ehdr) != true) {
+  if (read_core_segments(ph, &core_ehdr, &exec_ehdr) != true) {
     goto err;
   }
 

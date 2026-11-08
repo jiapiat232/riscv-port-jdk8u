@@ -24,6 +24,8 @@
 
 #include "precompiled.hpp"
 #include "asm/codeBuffer.hpp"
+#include "asm/macroAssembler.hpp"
+#include "asm/macroAssembler.inline.hpp"
 #include "compiler/disassembler.hpp"
 #include "memory/gcLocker.hpp"
 #include "oops/methodData.hpp"
@@ -275,6 +277,48 @@ GrowableArray<int>* CodeBuffer::create_patch_overflow() {
     _overflow_arena = new (mtCode) Arena(mtCode);
   }
   return new (_overflow_arena) GrowableArray<int>(_overflow_arena, 8, 0, 0);
+}
+
+void CodeBuffer::share_trampoline_for(address dest, int caller_offset) {
+  if (_overflow_arena == NULL) {
+    _overflow_arena = new (mtCode) Arena(mtCode);
+  }
+  if (_shared_trampolines == NULL) {
+    _shared_trampolines = new (_overflow_arena) GrowableArray<SharedTrampolineRequest>(_overflow_arena, 8, 0, SharedTrampolineRequest());
+  }
+  for (int i = 0; i < _shared_trampolines->length(); i++) {
+    if (_shared_trampolines->at(i)._dest == dest) {
+      _shared_trampolines->at(i)._offsets->append(caller_offset);
+      return;
+    }
+  }
+  GrowableArray<int>* offsets = new (_overflow_arena) GrowableArray<int>(_overflow_arena, 4, 0, 0);
+  offsets->append(caller_offset);
+  _shared_trampolines->append(SharedTrampolineRequest(dest, offsets));
+}
+
+bool CodeBuffer::finalize_stubs() {
+  if (_shared_trampolines == NULL) {
+    return true;
+  }
+#ifdef TARGET_ARCH_riscv
+  MacroAssembler masm(this);
+  for (int i = 0; i < _shared_trampolines->length(); i++) {
+    address dest = _shared_trampolines->at(i)._dest;
+    GrowableArray<int>* offsets = _shared_trampolines->at(i)._offsets;
+    assert(offsets->length() > 0, "must have at least one caller");
+    address stub = masm.emit_trampoline_stub(offsets->at(0), dest);
+    if (stub == NULL) {
+      return false;
+    }
+    for (int j = 1; j < offsets->length(); j++) {
+      address caller_pc = insts()->start() + offsets->at(j);
+      stubs()->relocate(stub, trampoline_stub_Relocation::spec(caller_pc));
+    }
+  }
+#endif
+  _shared_trampolines = NULL;
+  return true;
 }
 
 
@@ -938,6 +982,9 @@ void CodeBuffer::take_over_code_from(CodeBuffer* cb) {
   }
   _overflow_arena = cb->_overflow_arena;
   cb->_overflow_arena = NULL;
+  _shared_trampolines = cb->_shared_trampolines;
+  cb->_shared_trampolines = NULL;
+  _finalize_stubs = cb->_finalize_stubs;
   // Make sure the old cb won't try to use it or free it.
   DEBUG_ONLY(cb->_blob = (BufferBlob*)badAddress);
 }

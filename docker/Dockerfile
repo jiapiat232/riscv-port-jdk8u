@@ -70,6 +70,10 @@ RUN dpkg --add-architecture riscv64 && \
         libfontconfig1-dev:riscv64 \
         libfreetype6-dev:riscv64 \
         zlib1g-dev:riscv64 \
+    && echo "deb http://ports.ubuntu.com/ubuntu-ports noble main universe" > /etc/apt/sources.list.d/noble-qemu.list \
+    && apt-get update -o Dir::Etc::sourcelist=sources.list.d/noble-qemu.list -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" \
+    && apt-get install -y --no-install-recommends -t noble qemu-user-static \
+    && rm -f /etc/apt/sources.list.d/noble-qemu.list \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Environment variables for cross-compilation

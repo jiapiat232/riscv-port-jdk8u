@@ -34,4 +34,7 @@
   bool is_FloatRegister();
   FloatRegister as_FloatRegister();
 
+  bool is_VectorRegister();
+  VectorRegister as_VectorRegister();
+
 #endif // CPU_RISCV_VM_VMREG_RISCV_HPP

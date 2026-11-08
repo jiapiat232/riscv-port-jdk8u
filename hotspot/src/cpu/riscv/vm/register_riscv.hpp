@@ -81,6 +81,7 @@ class RegisterImpl: public AbstractRegisterImpl {
   bool  has_byte_register() const { return 0 <= (intptr_t)this && (intptr_t)this < number_of_byte_registers; }
   const char* name() const;
   int   encoding_nocheck() const  { return (intptr_t)this; }
+  int   raw_encoding() const      { assert(is_valid(), "invalid register"); return encoding_nocheck(); }
 
   // for RVC compressed instructions
   int compressed_raw_encoding() const {
@@ -225,6 +226,7 @@ class FloatRegisterImpl: public AbstractRegisterImpl {
 
   int   encoding() const         { assert(is_valid(), "invalid register"); return (intptr_t)this; }
   int   encoding_nocheck() const { return (intptr_t)this; }
+  int   raw_encoding() const     { assert(is_valid(), "invalid register"); return encoding_nocheck(); }
   bool  is_valid() const         { return 0 <= (intptr_t)this && (intptr_t)this < number_of_registers; }
   const char* name() const;
 
@@ -336,17 +338,86 @@ const FloatRegister j_farg5 = c_farg5;
 const FloatRegister j_farg6 = c_farg6;
 const FloatRegister j_farg7 = c_farg7;
 
+// Vector registers (RVV 1.0: v0 ~ v31)
+class VectorRegisterImpl;
+typedef VectorRegisterImpl* VectorRegister;
+
+inline VectorRegister as_VectorRegister(int encoding) {
+  return (VectorRegister)(intptr_t) encoding;
+}
+
+class VectorRegisterImpl: public AbstractRegisterImpl {
+ public:
+  enum {
+    number_of_registers    = 32,
+    max_slots_per_register = 4
+  };
+
+  VectorRegister successor() const { return as_VectorRegister(encoding() + 1); }
+
+  inline friend VectorRegister as_VectorRegister(int encoding);
+
+  VMReg as_VMReg();
+
+  int   encoding() const         { assert(is_valid(), "invalid register"); return (intptr_t)this; }
+  int   encoding_nocheck() const { return (intptr_t)this; }
+  int   raw_encoding() const     { assert(is_valid(), "invalid register"); return encoding_nocheck(); }
+  bool  is_valid() const         { return 0 <= (intptr_t)this && (intptr_t)this < number_of_registers; }
+  const char* name() const;
+
+  unsigned long bit(bool should_set = true) const {
+    return should_set ? (1UL << encoding()) : 0;
+  }
+};
+
+CONSTANT_REGISTER_DECLARATION(VectorRegister, vnoreg, (-1));
+
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v0,  ( 0));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v1,  ( 1));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v2,  ( 2));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v3,  ( 3));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v4,  ( 4));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v5,  ( 5));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v6,  ( 6));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v7,  ( 7));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v8,  ( 8));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v9,  ( 9));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v10, (10));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v11, (11));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v12, (12));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v13, (13));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v14, (14));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v15, (15));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v16, (16));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v17, (17));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v18, (18));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v19, (19));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v20, (20));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v21, (21));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v22, (22));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v23, (23));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v24, (24));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v25, (25));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v26, (26));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v27, (27));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v28, (28));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v29, (29));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v30, (30));
+CONSTANT_REGISTER_DECLARATION(VectorRegister, v31, (31));
+
 // ConcreteRegisterImpl: exports total number of concrete registers for SharedInfo
 class ConcreteRegisterImpl : public AbstractRegisterImpl {
  public:
   enum {
-    number_of_registers = (2 * RegisterImpl::number_of_registers +
-                           2 * FloatRegisterImpl::number_of_registers +
+    number_of_registers = (RegisterImpl::number_of_registers * RegisterImpl::max_slots_per_register +
+                           FloatRegisterImpl::number_of_registers * FloatRegisterImpl::max_slots_per_register +
+                           VectorRegisterImpl::number_of_registers * VectorRegisterImpl::max_slots_per_register +
                            1) // flags
   };
 
   static const int max_gpr;
   static const int max_fpr;
+  static const int max_vpr;
 };
 
 // Bitset for managing groups of registers

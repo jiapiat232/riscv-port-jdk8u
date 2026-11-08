@@ -21,12 +21,26 @@ case "${DEBUG_LEVEL}" in
   *)         HOTSPOT_SUBDIR="${DEBUG_LEVEL}" ;;
 esac
 
-# Sync latest libjvm.so and libjava.so into j2sdk-image and j2re-image
+# Sync latest libjvm.so, libsaproc.so, sa-jdi.jar, tools.jar and libjava.so into j2sdk-image and j2re-image
 if [ -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" ]; then
   cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" \
         "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/riscv64/server/libjvm.so"
   cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libjvm.so" \
         "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/riscv64/server/libjvm.so"
+fi
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libsaproc.so" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libsaproc.so" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/riscv64/libsaproc.so"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSPOT_SUBDIR}/libsaproc.so" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/riscv64/libsaproc.so"
+fi
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/generated/sa-jdi.jar" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/generated/sa-jdi.jar" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/lib/sa-jdi.jar"
+fi
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/tools.jar" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/tools.jar" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/lib/tools.jar"
 fi
 if [ -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" ]; then
   cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" \
@@ -71,9 +85,14 @@ docker run --rm --init \
     TEST_JDK="/workspace/build/'"${CONF_NAME}"'/images/j2sdk-image"
     JTREG_BIN="/workspace/docker/jtreg/jtreg/bin/jtreg"
     SUITE_SUFFIX=""
+    EXCLUDE_OPT=""
     for arg in "$@"; do
       case "$arg" in
-        jdk/test*|*/jdk/test*) SUITE_SUFFIX="-jdk" ; break ;;
+        jdk/test*|*/jdk/test*)
+          SUITE_SUFFIX="-jdk"
+          EXCLUDE_OPT="-exclude:/workspace/jdk/test/ProblemList.txt"
+          break
+          ;;
         langtools/test*|*/langtools/test*) SUITE_SUFFIX="-langtools" ; break ;;
       esac
     done
@@ -93,6 +112,7 @@ docker run --rm --init \
       -retain:fail,error \
       -v:summary,fail,error \
       -ignore:quiet \
+      ${EXCLUDE_OPT} \
       -vmoption:-Xmx512m \
       -vmoption:-XX:ErrorFile=/workspace/build/hs_err_pid%p.log \
       "$@"

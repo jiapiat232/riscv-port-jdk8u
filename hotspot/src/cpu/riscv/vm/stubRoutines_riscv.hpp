@@ -36,7 +36,7 @@ static bool returns_to_call_stub(address return_pc) {
 
 enum platform_dependent_constants {
   code_size1 = 30000,
-  code_size2 = 40000
+  code_size2 = 80000
 };
 
 class riscv {

@@ -37,12 +37,20 @@ inline VMReg FloatRegisterImpl::as_VMReg() {
   return VMRegImpl::as_VMReg((encoding() << 1) + ConcreteRegisterImpl::max_gpr);
 }
 
+inline VMReg VectorRegisterImpl::as_VMReg() {
+  return VMRegImpl::as_VMReg((encoding() << 2) + ConcreteRegisterImpl::max_fpr);
+}
+
 inline bool VMRegImpl::is_Register() {
   return (unsigned int) value() < (unsigned int) ConcreteRegisterImpl::max_gpr;
 }
 
 inline bool VMRegImpl::is_FloatRegister() {
   return value() >= ConcreteRegisterImpl::max_gpr && value() < ConcreteRegisterImpl::max_fpr;
+}
+
+inline bool VMRegImpl::is_VectorRegister() {
+  return value() >= ConcreteRegisterImpl::max_fpr && value() < ConcreteRegisterImpl::max_vpr;
 }
 
 inline Register VMRegImpl::as_Register() {
@@ -55,8 +63,16 @@ inline FloatRegister VMRegImpl::as_FloatRegister() {
   return ::as_FloatRegister((value() - ConcreteRegisterImpl::max_gpr) >> 1);
 }
 
+inline VectorRegister VMRegImpl::as_VectorRegister() {
+  assert(is_VectorRegister() && ((value() & 3) == 0), "must be");
+  return ::as_VectorRegister((value() - ConcreteRegisterImpl::max_fpr) >> 2);
+}
+
 inline bool VMRegImpl::is_concrete() {
   assert(is_reg(), "must be");
+  if (is_VectorRegister()) {
+    return (value() & 3) == 0;
+  }
   return is_even(value());
 }
 

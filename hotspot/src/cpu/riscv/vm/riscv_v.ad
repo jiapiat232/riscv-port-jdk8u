@@ -1,0 +1,1754 @@
+//
+// Copyright (c) 2020, 2023, Huawei Technologies Co., Ltd. All rights reserved.
+// DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+//
+// This code is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 2 only, as
+// published by the Free Software Foundation.
+//
+// This code is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// version 2 for more details (a copy is included in the LICENSE file that
+// accompanied this code).
+//
+// You should have received a copy of the GNU General Public License version
+// 2 along with this work; if not, write to the Free Software Foundation,
+// Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+//
+// Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+// or visit www.oracle.com if you need additional information or have any
+// questions.
+//
+
+//
+// RISC-V Vector Extension (RVV 1.0) Architecture Description File for C2 SuperWord
+//
+
+// ------------------------------ Vector Load/Store ------------------------------
+
+instruct loadV8(vecD dst, memory mem)
+%{
+  predicate(n->as_LoadVector()->memory_size() == 8);
+  match(Set dst (LoadVector mem));
+  ins_cost(LOAD_COST);
+  format %{ "vle8.v $dst, $mem\t# vector (64 bits)" %}
+  ins_encode %{
+    Register base = as_Register($mem$$base);
+    intptr_t disp = $mem$$disp;
+    if (disp != 0) {
+      __ addi(t0, base, disp);
+      base = t0;
+    }
+    __ vsetivli(t1, 8, Assembler::e8, Assembler::m1);
+    __ vle8_v(as_VectorRegister($dst$$reg), base);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct loadV16(vecX dst, memory mem)
+%{
+  predicate(n->as_LoadVector()->memory_size() == 16);
+  match(Set dst (LoadVector mem));
+  ins_cost(LOAD_COST);
+  format %{ "vle8.v $dst, $mem\t# vector (128 bits)" %}
+  ins_encode %{
+    Register base = as_Register($mem$$base);
+    intptr_t disp = $mem$$disp;
+    if (disp != 0) {
+      __ addi(t0, base, disp);
+      base = t0;
+    }
+    __ vsetivli(t1, 16, Assembler::e8, Assembler::m1);
+    __ vle8_v(as_VectorRegister($dst$$reg), base);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct storeV8(memory mem, vecD src)
+%{
+  predicate(n->as_StoreVector()->memory_size() == 8);
+  match(Set mem (StoreVector mem src));
+  ins_cost(STORE_COST);
+  format %{ "vse8.v $src, $mem\t# vector (64 bits)" %}
+  ins_encode %{
+    Register base = as_Register($mem$$base);
+    intptr_t disp = $mem$$disp;
+    if (disp != 0) {
+      __ addi(t0, base, disp);
+      base = t0;
+    }
+    __ vsetivli(t1, 8, Assembler::e8, Assembler::m1);
+    __ vse8_v(as_VectorRegister($src$$reg), base);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct storeV16(memory mem, vecX src)
+%{
+  predicate(n->as_StoreVector()->memory_size() == 16);
+  match(Set mem (StoreVector mem src));
+  ins_cost(STORE_COST);
+  format %{ "vse8.v $src, $mem\t# vector (128 bits)" %}
+  ins_encode %{
+    Register base = as_Register($mem$$base);
+    intptr_t disp = $mem$$disp;
+    if (disp != 0) {
+      __ addi(t0, base, disp);
+      base = t0;
+    }
+    __ vsetivli(t1, 16, Assembler::e8, Assembler::m1);
+    __ vse8_v(as_VectorRegister($src$$reg), base);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+// ------------------------------ Replicate ------------------------------
+
+instruct replicate8B(vecD dst, iRegIorL2I src)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (ReplicateB src));
+  format %{ "vmv.v.x $dst, $src\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate16B(vecX dst, iRegIorL2I src)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (ReplicateB src));
+  format %{ "vmv.v.x $dst, $src\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate8B_imm(vecD dst, immI con)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (ReplicateB con));
+  format %{ "vmv.v.x $dst, $con\t# vector (8B)" %}
+  ins_encode %{
+    int32_t val = (int8_t)($con$$constant & 0xff);
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate16B_imm(vecX dst, immI con)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (ReplicateB con));
+  format %{ "vmv.v.x $dst, $con\t# vector (16B)" %}
+  ins_encode %{
+    int32_t val = (int8_t)($con$$constant & 0xff);
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate4S(vecD dst, iRegIorL2I src)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (ReplicateS src));
+  format %{ "vmv.v.x $dst, $src\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate8S(vecX dst, iRegIorL2I src)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (ReplicateS src));
+  format %{ "vmv.v.x $dst, $src\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate4S_imm(vecD dst, immI con)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (ReplicateS con));
+  format %{ "vmv.v.x $dst, $con\t# vector (4S)" %}
+  ins_encode %{
+    int32_t val = (int16_t)($con$$constant & 0xffff);
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate8S_imm(vecX dst, immI con)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (ReplicateS con));
+  format %{ "vmv.v.x $dst, $con\t# vector (8S)" %}
+  ins_encode %{
+    int32_t val = (int16_t)($con$$constant & 0xffff);
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate2I(vecD dst, iRegIorL2I src)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (ReplicateI src));
+  format %{ "vmv.v.x $dst, $src\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate4I(vecX dst, iRegIorL2I src)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (ReplicateI src));
+  format %{ "vmv.v.x $dst, $src\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate2I_imm(vecD dst, immI con)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (ReplicateI con));
+  format %{ "vmv.v.x $dst, $con\t# vector (2I)" %}
+  ins_encode %{
+    int32_t val = $con$$constant;
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate4I_imm(vecX dst, immI con)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (ReplicateI con));
+  format %{ "vmv.v.x $dst, $con\t# vector (4I)" %}
+  ins_encode %{
+    int32_t val = $con$$constant;
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate1L(vecD dst, iRegL src)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (ReplicateL src));
+  format %{ "vmv.v.x $dst, $src\t# vector (1L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate2L(vecX dst, iRegL src)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (ReplicateL src));
+  format %{ "vmv.v.x $dst, $src\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate1L_imm(vecD dst, immL con)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (ReplicateL con));
+  format %{ "vmv.v.x $dst, $con\t# vector (1L)" %}
+  ins_encode %{
+    int64_t val = $con$$constant;
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), (int32_t)val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate2L_imm(vecX dst, immL con)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (ReplicateL con));
+  format %{ "vmv.v.x $dst, $con\t# vector (2L)" %}
+  ins_encode %{
+    int64_t val = $con$$constant;
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    if (Assembler::is_simm5(val)) {
+      __ vmv_v_i(as_VectorRegister($dst$$reg), (int32_t)val);
+    } else {
+      __ li(t0, val);
+      __ vmv_v_x(as_VectorRegister($dst$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate2F(vecD dst, fRegF src)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (ReplicateF src));
+  format %{ "vfmv.v.f $dst, $src\t# vector (2F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vfmv_v_f(as_VectorRegister($dst$$reg), as_FloatRegister($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate4F(vecX dst, fRegF src)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (ReplicateF src));
+  format %{ "vfmv.v.f $dst, $src\t# vector (4F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vfmv_v_f(as_VectorRegister($dst$$reg), as_FloatRegister($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate1D(vecD dst, fRegD src)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (ReplicateD src));
+  format %{ "vfmv.v.f $dst, $src\t# vector (1D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vfmv_v_f(as_VectorRegister($dst$$reg), as_FloatRegister($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct replicate2D(vecX dst, fRegD src)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (ReplicateD src));
+  format %{ "vfmv.v.f $dst, $src\t# vector (2D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vfmv_v_f(as_VectorRegister($dst$$reg), as_FloatRegister($src$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Add ------------------------------
+
+instruct vadd8B(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (AddVB src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd16B(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (AddVB src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd4S(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (AddVS src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd8S(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (AddVS src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd2I(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (AddVI src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd4I(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (AddVI src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd1L(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (AddVL src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (1L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd2L(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (AddVL src1 src2));
+  format %{ "vadd.vv $dst, $src1, $src2\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd2F(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (AddVF src1 src2));
+  format %{ "vfadd.vv $dst, $src1, $src2\t# vector (2F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vfadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd4F(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (AddVF src1 src2));
+  format %{ "vfadd.vv $dst, $src1, $src2\t# vector (4F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vfadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd1D(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (AddVD src1 src2));
+  format %{ "vfadd.vv $dst, $src1, $src2\t# vector (1D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vfadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vadd2D(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (AddVD src1 src2));
+  format %{ "vfadd.vv $dst, $src1, $src2\t# vector (2D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vfadd_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Sub ------------------------------
+
+instruct vsub8B(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (SubVB src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub16B(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (SubVB src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub4S(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (SubVS src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub8S(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (SubVS src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub2I(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (SubVI src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub4I(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (SubVI src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub1L(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (SubVL src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (1L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub2L(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (SubVL src1 src2));
+  format %{ "vsub.vv $dst, $src1, $src2\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub2F(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (SubVF src1 src2));
+  format %{ "vfsub.vv $dst, $src1, $src2\t# vector (2F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vfsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub4F(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (SubVF src1 src2));
+  format %{ "vfsub.vv $dst, $src1, $src2\t# vector (4F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vfsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub1D(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (SubVD src1 src2));
+  format %{ "vfsub.vv $dst, $src1, $src2\t# vector (1D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vfsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vsub2D(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (SubVD src1 src2));
+  format %{ "vfsub.vv $dst, $src1, $src2\t# vector (2D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vfsub_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Mul / MulAdd / MulSub ------------------------------
+
+instruct vmul4S(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (MulVS src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul8S(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (MulVS src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla4S(vecD dst_src1, vecD src2, vecD src3)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst_src1 (AddVS dst_src1 (MulVS src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla8S(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst_src1 (AddVS dst_src1 (MulVS src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls4S(vecD dst_src1, vecD src2, vecD src3)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst_src1 (SubVS dst_src1 (MulVS src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls8S(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst_src1 (SubVS dst_src1 (MulVS src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul2I(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (MulVI src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul4I(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (MulVI src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla2I(vecD dst_src1, vecD src2, vecD src3)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst_src1 (AddVI dst_src1 (MulVI src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla4I(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst_src1 (AddVI dst_src1 (MulVI src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls2I(vecD dst_src1, vecD src2, vecD src3)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst_src1 (SubVI dst_src1 (MulVI src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls4I(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst_src1 (SubVI dst_src1 (MulVI src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul2F(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (MulVF src1 src2));
+  format %{ "vfmul.vv $dst, $src1, $src2\t# vector (2F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vfmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul4F(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (MulVF src1 src2));
+  format %{ "vfmul.vv $dst, $src1, $src2\t# vector (4F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vfmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul1D(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (MulVD src1 src2));
+  format %{ "vfmul.vv $dst, $src1, $src2\t# vector (1D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vfmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul2D(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (MulVD src1 src2));
+  format %{ "vfmul.vv $dst, $src1, $src2\t# vector (2D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vfmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Div ------------------------------
+
+instruct vdiv2F(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (DivVF src1 src2));
+  format %{ "vfdiv.vv $dst, $src1, $src2\t# vector (2F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vfdiv_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vdiv4F(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (DivVF src1 src2));
+  format %{ "vfdiv.vv $dst, $src1, $src2\t# vector (4F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vfdiv_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vdiv1D(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (DivVD src1 src2));
+  format %{ "vfdiv.vv $dst, $src1, $src2\t# vector (1D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vfdiv_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vdiv2D(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (DivVD src1 src2));
+  format %{ "vfdiv.vv $dst, $src1, $src2\t# vector (2D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vfdiv_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Bitwise Logical ------------------------------
+
+instruct vand8B(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 8);
+  match(Set dst (AndV src1 src2));
+  format %{ "vand.vv $dst, $src1, $src2\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vand_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vand16B(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 16);
+  match(Set dst (AndV src1 src2));
+  format %{ "vand.vv $dst, $src1, $src2\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vand_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vor8B(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 8);
+  match(Set dst (OrV src1 src2));
+  format %{ "vor.vv $dst, $src1, $src2\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vor16B(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 16);
+  match(Set dst (OrV src1 src2));
+  format %{ "vor.vv $dst, $src1, $src2\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vxor8B(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 8);
+  match(Set dst (XorV src1 src2));
+  format %{ "vxor.vv $dst, $src1, $src2\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vxor16B(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 16);
+  match(Set dst (XorV src1 src2));
+  format %{ "vxor.vv $dst, $src1, $src2\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Shift ------------------------------
+
+instruct vshiftcnt8B(vecD dst, iRegIorL2I cnt)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 8);
+  match(Set dst (LShiftCntV cnt));
+  match(Set dst (RShiftCntV cnt));
+  format %{ "vmv.v.x $dst, $cnt\t# shift count vector (8B)" %}
+  ins_encode %{
+    BasicType bt = this->bottom_type()->is_vect()->element_basic_type();
+    Assembler::SEW sew = Assembler::elembytes_to_sew(type2aelembytes(bt));
+    __ vsetivli(t0, this->bottom_type()->is_vect()->length(), sew, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($cnt$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vshiftcnt16B(vecX dst, iRegIorL2I cnt)
+%{
+  predicate(n->as_Vector()->length_in_bytes() == 16);
+  match(Set dst (LShiftCntV cnt));
+  match(Set dst (RShiftCntV cnt));
+  format %{ "vmv.v.x $dst, $cnt\t# shift count vector (16B)" %}
+  ins_encode %{
+    BasicType bt = this->bottom_type()->is_vect()->element_basic_type();
+    Assembler::SEW sew = Assembler::elembytes_to_sew(type2aelembytes(bt));
+    __ vsetivli(t0, this->bottom_type()->is_vect()->length(), sew, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), as_Register($cnt$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// Byte Shifts (Java shifts mask count by & 31, whereas RVV e8 masks by & 7)
+instruct vlsl8B(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (LShiftVB src shift));
+  effect(TEMP dst);
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 7);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl16B(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (LShiftVB src shift));
+  effect(TEMP dst);
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 7);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl8B_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (LShiftVB src shift));
+  format %{ "vsll.vi $dst, $src, $shift\t# vector (8B)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    if (sh >= 8) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl16B_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (LShiftVB src shift));
+  format %{ "vsll.vi $dst, $src, $shift\t# vector (16B)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    if (sh >= 8) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr8B(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (RShiftVB src shift));
+  effect(TEMP dst);
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 7);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), 7, Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr16B(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (RShiftVB src shift));
+  effect(TEMP dst);
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 7);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), 7, Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr8B_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (RShiftVB src shift));
+  format %{ "vsra.vi $dst, $src, $shift\t# vector (8B)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    if (sh >= 8) sh = 7;
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr16B_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (RShiftVB src shift));
+  format %{ "vsra.vi $dst, $src, $shift\t# vector (16B)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    if (sh >= 8) sh = 7;
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr8B(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (URShiftVB src shift));
+  effect(TEMP dst);
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 7);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr16B(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (URShiftVB src shift));
+  effect(TEMP dst);
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 7);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr8B_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (URShiftVB src shift));
+  format %{ "vsrl.vi $dst, $src, $shift\t# vector (8B)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    if (sh >= 8) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr16B_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (URShiftVB src shift));
+  format %{ "vsrl.vi $dst, $src, $shift\t# vector (16B)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    if (sh >= 8) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// Short Shifts (Java shifts mask count by & 31, whereas RVV e16 masks by & 15)
+instruct vlsl4S(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (LShiftVS src shift));
+  effect(TEMP dst);
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 15);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl8S(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (LShiftVS src shift));
+  effect(TEMP dst);
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 15);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl4S_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (LShiftVS src shift));
+  format %{ "vsll.vi $dst, $src, $shift\t# vector (4S)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    if (sh >= 16) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl8S_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (LShiftVS src shift));
+  format %{ "vsll.vi $dst, $src, $shift\t# vector (8S)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    if (sh >= 16) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr4S(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (RShiftVS src shift));
+  effect(TEMP dst);
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 15);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), 15, Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr8S(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (RShiftVS src shift));
+  effect(TEMP dst);
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 15);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), 15, Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr4S_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (RShiftVS src shift));
+  format %{ "vsra.vi $dst, $src, $shift\t# vector (4S)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    if (sh >= 16) sh = 15;
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr8S_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (RShiftVS src shift));
+  format %{ "vsra.vi $dst, $src, $shift\t# vector (8S)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    if (sh >= 16) sh = 15;
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr4S(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (URShiftVS src shift));
+  effect(TEMP dst);
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (4S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 15);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr8S(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (URShiftVS src shift));
+  effect(TEMP dst);
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (8S)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmsgtu_vi(v0, as_VectorRegister($shift$$reg), 15);
+    __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg), Assembler::v0_t);
+    __ vmnand_mm(v0, v0, v0);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg), Assembler::v0_t);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr4S_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (URShiftVS src shift));
+  format %{ "vsrl.vi $dst, $src, $shift\t# vector (4S)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    if (sh >= 16) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr8S_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (URShiftVS src shift));
+  format %{ "vsrl.vi $dst, $src, $shift\t# vector (8S)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    if (sh >= 16) {
+      __ vxor_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($src$$reg));
+    } else {
+      __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// Int Shifts (SEW = 32, both Java and RVV mask count by & 31)
+instruct vlsl2I(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (LShiftVI src shift));
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl4I(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (LShiftVI src shift));
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl2I_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (LShiftVI src shift));
+  format %{ "vsll.vi $dst, $src, $shift\t# vector (2I)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl4I_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (LShiftVI src shift));
+  format %{ "vsll.vi $dst, $src, $shift\t# vector (4I)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr2I(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (RShiftVI src shift));
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr4I(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (RShiftVI src shift));
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr2I_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (RShiftVI src shift));
+  format %{ "vsra.vi $dst, $src, $shift\t# vector (2I)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr4I_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (RShiftVI src shift));
+  format %{ "vsra.vi $dst, $src, $shift\t# vector (4I)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr2I(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (URShiftVI src shift));
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr4I(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (URShiftVI src shift));
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr2I_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (URShiftVI src shift));
+  format %{ "vsrl.vi $dst, $src, $shift\t# vector (2I)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr4I_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 4);
+  match(Set dst (URShiftVI src shift));
+  format %{ "vsrl.vi $dst, $src, $shift\t# vector (4I)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x1f;
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// Long Shifts (SEW = 64, both Java and RVV mask count by & 63)
+instruct vlsl1L(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (LShiftVL src shift));
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (1L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl2L(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (LShiftVL src shift));
+  format %{ "vsll.vv $dst, $src, $shift\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vsll_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl1L_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (LShiftVL src shift));
+  format %{ "vsll.vx $dst, $src, $shift\t# vector (1L)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x3f;
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    if (sh < 32) {
+      __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    } else {
+      __ li(t0, sh);
+      __ vsll_vx(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsl2L_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (LShiftVL src shift));
+  format %{ "vsll.vx $dst, $src, $shift\t# vector (2L)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x3f;
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    if (sh < 32) {
+      __ vsll_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    } else {
+      __ li(t0, sh);
+      __ vsll_vx(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr1L(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (RShiftVL src shift));
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (1L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr2L(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (RShiftVL src shift));
+  format %{ "vsra.vv $dst, $src, $shift\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vsra_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr1L_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (RShiftVL src shift));
+  format %{ "vsra.vx $dst, $src, $shift\t# vector (1L)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x3f;
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    if (sh < 32) {
+      __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    } else {
+      __ li(t0, sh);
+      __ vsra_vx(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vasr2L_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (RShiftVL src shift));
+  format %{ "vsra.vx $dst, $src, $shift\t# vector (2L)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x3f;
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    if (sh < 32) {
+      __ vsra_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    } else {
+      __ li(t0, sh);
+      __ vsra_vx(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr1L(vecD dst, vecD src, vecD shift)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (URShiftVL src shift));
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (1L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr2L(vecX dst, vecX src, vecX shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (URShiftVL src shift));
+  format %{ "vsrl.vv $dst, $src, $shift\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vsrl_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), as_VectorRegister($shift$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr1L_imm(vecD dst, vecD src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 1);
+  match(Set dst (URShiftVL src shift));
+  format %{ "vsrl.vx $dst, $src, $shift\t# vector (1L)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x3f;
+    __ vsetivli(t0, 1, Assembler::e64, Assembler::m1);
+    if (sh < 32) {
+      __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    } else {
+      __ li(t0, sh);
+      __ vsrl_vx(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vlsr2L_imm(vecX dst, vecX src, immI shift)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (URShiftVL src shift));
+  format %{ "vsrl.vx $dst, $src, $shift\t# vector (2L)" %}
+  ins_encode %{
+    uint32_t sh = (uint32_t)$shift$$constant & 0x3f;
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    if (sh < 32) {
+      __ vsrl_vi(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), sh);
+    } else {
+      __ li(t0, sh);
+      __ vsrl_vx(as_VectorRegister($dst$$reg), as_VectorRegister($src$$reg), t0);
+    }
+  %}
+  ins_pipe(pipe_class_default);
+%}

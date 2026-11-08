@@ -26,6 +26,7 @@ import com.oracle.java.testlibrary.Platform;
 import com.oracle.java.testlibrary.cli.CommandLineOptionTest;
 import com.oracle.java.testlibrary.cli.predicate.AndPredicate;
 import com.oracle.java.testlibrary.cli.predicate.NotPredicate;
+import com.oracle.java.testlibrary.cli.predicate.OrPredicate;
 
 /**
  * Generic test case for SHA-related options targeted to AArch64 CPUs which don't
@@ -34,7 +35,8 @@ import com.oracle.java.testlibrary.cli.predicate.NotPredicate;
 public class GenericTestCaseForUnsupportedAArch64CPU extends
         SHAOptionsBase.TestCase {
     public GenericTestCaseForUnsupportedAArch64CPU(String optionName) {
-        super(optionName, new AndPredicate(Platform::isAArch64,
+        super(optionName, new AndPredicate(
+                new OrPredicate(Platform::isAArch64, Platform::isRISCV64),
                 new NotPredicate(SHAOptionsBase.getPredicateForOption(
                         optionName))));
     }

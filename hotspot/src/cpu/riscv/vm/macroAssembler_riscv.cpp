@@ -671,14 +671,37 @@ void MacroAssembler::far_call(const Address& entry, CodeBuffer* cbuf, Register t
   }
 }
 
+static bool is_always_within_branch_range(Address entry) {
+  // Check if a runtime call target inside CodeCache is guaranteed to be
+  // reachable from anywhere in CodeCache without needing a trampoline stub.
+  if (entry.rspec().type() != relocInfo::runtime_call_type) {
+    return false;
+  }
+  address target = entry.target();
+  if (!CodeCache::contains(target)) {
+    return false;
+  }
+  if (!MacroAssembler::far_branches()) {
+    return true;
+  }
+  return Assembler::reachable_from_branch_at(CodeCache::low_bound(), target) &&
+         Assembler::reachable_from_branch_at(CodeCache::high_bound() - NativeInstruction::instruction_size, target);
+}
+
 address MacroAssembler::trampoline_call(Address entry, CodeBuffer* cbuf) {
   assert(entry.rspec().type() == relocInfo::runtime_call_type ||
          entry.rspec().type() == relocInfo::opt_virtual_call_type ||
          entry.rspec().type() == relocInfo::static_call_type ||
          entry.rspec().type() == relocInfo::virtual_call_type, "wrong reloc type");
 
-  // Look up current Compile/C1 stub section if cbuf is provided
-  if (far_branches()) {
+  if (cbuf == NULL) {
+    cbuf = code();
+  }
+
+  bool need_trampoline = far_branches() && !is_always_within_branch_range(entry);
+
+  // Look up current Compile/C1 stub section if a trampoline is needed
+  if (need_trampoline) {
     bool in_scratch_emit_size = false;
 #ifdef COMPILER2
     // Do not emit a trampoline stub when C2 is computing instruction sizes
@@ -691,9 +714,14 @@ address MacroAssembler::trampoline_call(Address entry, CodeBuffer* cbuf) {
     }
 #endif
     if (!in_scratch_emit_size) {
-      address stub = emit_trampoline_stub(offset(), entry.target());
-      if (stub == NULL) {
-        return NULL; // CodeCache / stub section is full
+      if (cbuf != NULL && cbuf->finalize_stubs_enabled() &&
+          entry.rspec().type() == relocInfo::runtime_call_type) {
+        cbuf->share_trampoline_for(entry.target(), offset());
+      } else {
+        address stub = emit_trampoline_stub(offset(), entry.target());
+        if (stub == NULL) {
+          return NULL; // CodeCache / stub section is full
+        }
       }
     }
   }
@@ -703,7 +731,7 @@ address MacroAssembler::trampoline_call(Address entry, CodeBuffer* cbuf) {
     cbuf->set_insts_mark();
   }
   relocate(entry.rspec());
-  if (!far_branches() && reachable_from_branch_at(pc(), entry.target())) {
+  if (!need_trampoline && reachable_from_branch_at(pc(), entry.target())) {
     Assembler::jal(ra, (int32_t)(entry.target() - pc()));
   } else {
     // Emit a self-jump placeholder; Relocation::pd_call_destination and
@@ -1198,6 +1226,10 @@ void MacroAssembler::load_byte_map_base(Register dst) {
 
 void MacroAssembler::test_bit(Register Rd, Register Rs, uint32_t bit_pos) {
   assert(bit_pos < 64, "invalid bit range");
+  if (UseZbs) {
+    bexti(Rd, Rs, bit_pos);
+    return;
+  }
   int64_t imm = (int64_t)(1UL << bit_pos);
   if (is_simm12(imm)) {
     andi(Rd, Rs, imm);
@@ -1239,6 +1271,16 @@ void MacroAssembler::shift_left_add(Register Rd, Register Rs1, Register Rs2, int
 
 void MacroAssembler::shift_left_add(Register Rd, Register Rs1, Register Rs2, int shamt, Register tmp) {
   assert_different_registers(Rs2, tmp);
+  if (UseZba && (1 <= shamt && shamt <= 3)) {
+    if (shamt == 1) {
+      sh1add(Rd, Rs1, Rs2);
+    } else if (shamt == 2) {
+      sh2add(Rd, Rs1, Rs2);
+    } else {
+      sh3add(Rd, Rs1, Rs2);
+    }
+    return;
+  }
   if (shamt != 0) {
     slli(tmp, Rs1, shamt);
     add(Rd, Rs2, tmp);
@@ -1280,6 +1322,25 @@ void MacroAssembler::zext(Register dst, Register src, int bits) {
     if (dst != src) mv(dst, src);
     return;
   }
+  switch (bits) {
+    case 32:
+      if (UseZba) {
+        add_uw(dst, src, zr);
+        return;
+      }
+      break;
+    case 16:
+      if (UseZbb) {
+        zext_h(dst, src);
+        return;
+      }
+      break;
+    case 8:
+      andi(dst, src, 0xff);
+      return;
+    default:
+      break;
+  }
   slli(dst, src, 64 - bits);
   srli(dst, dst, 64 - bits);
 }
@@ -1289,12 +1350,141 @@ void MacroAssembler::sext(Register dst, Register src, int bits) {
     if (dst != src) mv(dst, src);
     return;
   }
-  if (bits == 32) {
-    addiw(dst, src, 0);
-    return;
+  switch (bits) {
+    case 32:
+      addiw(dst, src, 0);
+      return;
+    case 16:
+      if (UseZbb) {
+        sext_h(dst, src);
+        return;
+      }
+      break;
+    case 8:
+      if (UseZbb) {
+        sext_b(dst, src);
+        return;
+      }
+      break;
+    default:
+      break;
   }
   slli(dst, src, 64 - bits);
   srai(dst, dst, 64 - bits);
+}
+
+void MacroAssembler::andn(Register Rd, Register Rs1, Register Rs2, Register tmp) {
+  if (UseZbb) {
+    Assembler::andn(Rd, Rs1, Rs2);
+    return;
+  }
+  Register scratch = (Rd == Rs1) ? tmp : Rd;
+  assert_different_registers(Rs1, scratch);
+  notr(scratch, Rs2);
+  andr(Rd, Rs1, scratch);
+}
+
+void MacroAssembler::orn(Register Rd, Register Rs1, Register Rs2, Register tmp) {
+  if (UseZbb) {
+    Assembler::orn(Rd, Rs1, Rs2);
+    return;
+  }
+  Register scratch = (Rd == Rs1) ? tmp : Rd;
+  assert_different_registers(Rs1, scratch);
+  notr(scratch, Rs2);
+  orr(Rd, Rs1, scratch);
+}
+
+void MacroAssembler::revbw(Register Rd, Register Rs, Register tmp1, Register tmp2) {
+  if (UseZbb) {
+    rev8(Rd, Rs);
+    srai(Rd, Rd, 32);
+    return;
+  }
+  assert_different_registers(Rs, tmp1, tmp2);
+  assert_different_registers(Rd, tmp1, tmp2);
+  zext(tmp1, Rs, 8);
+  slli(tmp1, tmp1, 8);
+  for (int step = 8; step < 24; step += 8) {
+    srli(tmp2, Rs, step);
+    zext(tmp2, tmp2, 8);
+    orr(tmp1, tmp1, tmp2);
+    slli(tmp1, tmp1, 8);
+  }
+  srli(Rd, Rs, 24);
+  zext(Rd, Rd, 8);
+  orr(Rd, tmp1, Rd);
+  sext(Rd, Rd, 32);
+}
+
+void MacroAssembler::revb(Register Rd, Register Rs, Register tmp1, Register tmp2) {
+  if (UseZbb) {
+    rev8(Rd, Rs);
+    return;
+  }
+  assert_different_registers(Rs, tmp1, tmp2);
+  assert_different_registers(Rd, tmp1, tmp2);
+  zext(tmp1, Rs, 8);
+  slli(tmp1, tmp1, 8);
+  for (int step = 8; step < 56; step += 8) {
+    srli(tmp2, Rs, step);
+    zext(tmp2, tmp2, 8);
+    orr(tmp1, tmp1, tmp2);
+    slli(tmp1, tmp1, 8);
+  }
+  srli(Rd, Rs, 56);
+  orr(Rd, tmp1, Rd);
+}
+
+void MacroAssembler::rolw_imm(Register dst, Register src, uint32_t shift, Register tmp) {
+  assert(shift < 32, "shift amount must be < 32");
+  if (shift == 0) {
+    if (dst != src) addiw(dst, src, 0);
+    return;
+  }
+  if (UseZbb) {
+    roriw(dst, src, 32 - shift);
+    return;
+  }
+  assert_different_registers(dst, tmp);
+  assert_different_registers(src, tmp);
+  srliw(tmp, src, 32 - shift);
+  slliw(dst, src, shift);
+  orr(dst, dst, tmp);
+}
+
+void MacroAssembler::rorw_imm(Register dst, Register src, uint32_t shift, Register tmp) {
+  assert(shift < 32, "shift amount must be < 32");
+  if (shift == 0) {
+    if (dst != src) addiw(dst, src, 0);
+    return;
+  }
+  if (UseZbb) {
+    roriw(dst, src, shift);
+    return;
+  }
+  assert_different_registers(dst, tmp);
+  assert_different_registers(src, tmp);
+  slliw(tmp, src, 32 - shift);
+  srliw(dst, src, shift);
+  orr(dst, dst, tmp);
+}
+
+void MacroAssembler::ror_imm(Register dst, Register src, uint32_t shift, Register tmp) {
+  assert(shift < 64, "shift amount must be < 64");
+  if (shift == 0) {
+    if (dst != src) mv(dst, src);
+    return;
+  }
+  if (UseZbb) {
+    rori(dst, src, shift);
+    return;
+  }
+  assert_different_registers(dst, tmp);
+  assert_different_registers(src, tmp);
+  slli(tmp, src, 64 - shift);
+  srli(dst, src, shift);
+  orr(dst, dst, tmp);
 }
 
 void MacroAssembler::cast_primitive_type(BasicType type, Register Rt) {
@@ -1332,6 +1522,15 @@ void MacroAssembler::encode_heap_oop(Register d, Register s) {
     } else {
       if (d != s) mv(d, s);
     }
+  } else if (UseZicond) {
+    assert_different_registers(d, t0);
+    assert_different_registers(s, t0);
+    sub(t0, s, xheapbase);
+    czero_eqz(d, t0, s);
+    if (Universe::narrow_oop_shift() != 0) {
+      assert(LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
+      srli(d, d, LogMinObjAlignmentInBytes);
+    }
   } else {
     Label notNull;
     sub(d, s, xheapbase);
@@ -1351,6 +1550,12 @@ void MacroAssembler::decode_heap_oop(Register d, Register s) {
       assert(Universe::narrow_oop_shift() == 0 || LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
       slli(d, s, Universe::narrow_oop_shift());
     }
+  } else if (UseZicond) {
+    assert_different_registers(d, t0);
+    assert_different_registers(s, t0);
+    assert(Universe::narrow_oop_shift() == 0 || LogMinObjAlignmentInBytes == Universe::narrow_oop_shift(), "decode alg wrong");
+    shadd(t0, s, xheapbase, t0, Universe::narrow_oop_shift());
+    czero_eqz(d, t0, s);
   } else {
     Label done;
     if (d != s) mv(d, s);
@@ -2658,39 +2863,6 @@ FCVT_SAFE(fcvt_l_d, d);
 
 #undef FCVT_SAFE
 
-void MacroAssembler::revbw(Register Rd, Register Rs, Register tmp1, Register tmp2) {
-  assert_different_registers(Rs, tmp1, tmp2);
-  assert_different_registers(Rd, tmp1, tmp2);
-  zext(tmp1, Rs, 8);
-  slli(tmp1, tmp1, 8);
-  for (int step = 8; step < 24; step += 8) {
-    srli(tmp2, Rs, step);
-    zext(tmp2, tmp2, 8);
-    orr(tmp1, tmp1, tmp2);
-    slli(tmp1, tmp1, 8);
-  }
-  srli(Rd, Rs, 24);
-  zext(Rd, Rd, 8);
-  orr(Rd, tmp1, Rd);
-  sext(Rd, Rd, 32);
-}
-
-void MacroAssembler::revb(Register Rd, Register Rs, Register tmp1, Register tmp2) {
-  assert_different_registers(Rs, tmp1, tmp2);
-  assert_different_registers(Rd, tmp1, tmp2);
-  zext(tmp1, Rs, 8);
-  slli(tmp1, tmp1, 8);
-  for (int step = 8; step < 56; step += 8) {
-    srli(tmp2, Rs, step);
-    zext(tmp2, tmp2, 8);
-    orr(tmp1, tmp1, tmp2);
-    slli(tmp1, tmp1, 8);
-  }
-  srli(Rd, Rs, 56);
-  zext(Rd, Rd, 8);
-  orr(Rd, tmp1, Rd);
-}
-
 void MacroAssembler::add(Register Rd, Register Rn, int64_t increment, Register tmp) {
   if (is_simm12(increment)) {
     addi(Rd, Rn, increment);
@@ -3025,19 +3197,6 @@ void MacroAssembler::stop(const char* msg) {
 // -------------------------------------------------------------
 // Byte Reversal, Rotate, and C2 Primitives
 // -------------------------------------------------------------
-void MacroAssembler::ror_imm(Register dst, Register src, uint32_t shift, Register tmp) {
-  assert(shift < 64, "shift out of range");
-  if (shift == 0) {
-    mv(dst, src);
-    return;
-  }
-  assert_different_registers(dst, tmp);
-  assert_different_registers(src, tmp);
-  srli(tmp, src, shift);
-  slli(dst, src, 64 - shift);
-  orr(dst, dst, tmp);
-}
-
 void MacroAssembler::revb_h_h(Register Rd, Register Rs, Register tmp) {
   assert_different_registers(Rs, tmp);
   assert_different_registers(Rd, tmp);
@@ -4731,6 +4890,55 @@ void MacroAssembler::enc_cmpEqNe_imm0_branch(int cmpFlag, Register op1, Label& L
 }
 
 void MacroAssembler::enc_cmove(int cmpFlag, Register op1, Register op2, Register dst, Register src) {
+  if (dst == src) {
+    return;
+  }
+  if (UseZicond) {
+    assert_different_registers(dst, src, t0);
+    bool is_unsigned = (cmpFlag & unsigned_branch_mask) != 0;
+    int cond = cmpFlag & ~unsigned_branch_mask;
+    bool move_on_zero = false;
+    switch (cond) {
+      case BoolTest::eq:
+        sub(t0, op1, op2);
+        move_on_zero = true;
+        break;
+      case BoolTest::ne:
+        sub(t0, op1, op2);
+        move_on_zero = false;
+        break;
+      case BoolTest::lt:
+        is_unsigned ? sltu(t0, op1, op2) : slt(t0, op1, op2);
+        move_on_zero = false;
+        break;
+      case BoolTest::ge:
+        is_unsigned ? sltu(t0, op1, op2) : slt(t0, op1, op2);
+        move_on_zero = true;
+        break;
+      case BoolTest::gt:
+        is_unsigned ? sltu(t0, op2, op1) : slt(t0, op2, op1);
+        move_on_zero = false;
+        break;
+      case BoolTest::le:
+        is_unsigned ? sltu(t0, op2, op1) : slt(t0, op2, op1);
+        move_on_zero = true;
+        break;
+      default:
+        ShouldNotReachHere();
+    }
+    if (move_on_zero) {
+      // dst = (t0 == 0) ? src : dst
+      czero_eqz(dst, dst, t0);
+      czero_nez(t0, src, t0);
+      orr(dst, dst, t0);
+    } else {
+      // dst = (t0 != 0) ? src : dst
+      czero_nez(dst, dst, t0);
+      czero_eqz(t0, src, t0);
+      orr(dst, dst, t0);
+    }
+    return;
+  }
   Label L;
   cmp_branch(cmpFlag ^ (1 << neg_cond_bits), op1, op2, L);
   mv(dst, src);

@@ -45,7 +45,12 @@ int pathmap_open(const char* name) {
   }
 
   if (alt_root == NULL) {
-    return open(name, O_RDONLY);
+    fd = open(name, O_RDONLY);
+    if (fd < 0 && name[0] == '/') {
+      snprintf(alt_path, sizeof(alt_path), "/usr/riscv64-linux-gnu%s", name);
+      fd = open(alt_path, O_RDONLY);
+    }
+    return fd;
   }
 
   strcpy(alt_path, alt_root);

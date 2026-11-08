@@ -2610,6 +2610,927 @@ class StubGenerator: public StubCodeGenerator {
   }
 
   // -------------------------------------------------------------
+  // SHA-1 / SHA-256 / SHA-512 Intrinsics (Wave 2.3)
+  // -------------------------------------------------------------
+  void sha1_prepare_k(Register cur_k, int round) {
+    static const int64_t ks[] = {0x5a827999L, 0x6ed9eba1L, 0x8f1bbcdcL, 0xca62c1d6L};
+    if ((round % 20) == 0) {
+      __ mv(cur_k, ks[round / 20]);
+    }
+  }
+
+  void sha1_prepare_w(Register cur_w, Register ws[], Register buf, int round) {
+    if (round < 16) {
+      if ((round % 2) == 0) {
+        __ ld(ws[round / 2], Address(buf, (round / 2) * 8));
+        __ revb(ws[round / 2], ws[round / 2], t0, t1);
+        __ srli(cur_w, ws[round / 2], 32);
+      } else {
+        __ mv(cur_w, ws[round / 2]);
+      }
+      return;
+    }
+
+    if ((round % 2) == 0) {
+      int idx = 16;
+      __ srli(t1, ws[(idx - 8) / 2], 32);
+      __ xorr(t0, ws[(idx - 3) / 2], t1);
+      __ srli(t1, ws[(idx - 14) / 2], 32);
+      __ srli(cur_w, ws[(idx - 16) / 2], 32);
+      __ xorr(cur_w, cur_w, t1);
+      __ xorr(cur_w, cur_w, t0);
+      __ rolw_imm(cur_w, cur_w, 1, t0);
+      __ slli(ws[idx / 2], cur_w, 32);
+      return;
+    }
+
+    int idx = 17;
+    __ srli(t1, ws[(idx - 3) / 2], 32);
+    __ xorr(t0, t1, ws[(idx - 8) / 2]);
+    __ xorr(cur_w, ws[(idx - 16) / 2], ws[(idx - 14) / 2]);
+    __ xorr(cur_w, cur_w, t0);
+    __ rolw_imm(cur_w, cur_w, 1, t0);
+    __ zext(cur_w, cur_w, 32);
+    __ orr(ws[idx / 2], ws[idx / 2], cur_w);
+
+    Register ws_0 = ws[0];
+    for (int i = 0; i < 16 / 2; i++) {
+      ws[i] = ws[i + 1];
+    }
+    ws[8] = ws_0;
+  }
+
+  void sha1_f(Register dst, Register x, Register y, Register z, int round) {
+    if (round < 20) {
+      __ andr(t0, x, y);
+      __ andn(dst, z, x, t1);
+      __ xorr(dst, dst, t0);
+    } else if (round >= 40 && round < 60) {
+      __ andr(t0, x, y);
+      __ andr(t1, x, z);
+      __ andr(dst, y, z);
+      __ xorr(dst, dst, t0);
+      __ xorr(dst, dst, t1);
+    } else {
+      __ xorr(dst, x, y);
+      __ xorr(dst, dst, z);
+    }
+  }
+
+  void sha1_process_round(Register a, Register b, Register c, Register d, Register e,
+                          Register cur_k, Register cur_w, Register tmp, int round) {
+    Register tmp2 = cur_w;
+    Register tmp3 = e;
+    __ add(tmp2, cur_k, tmp2);
+    __ add(tmp3, tmp3, tmp2);
+    __ rolw_imm(tmp2, a, 5, t0);
+    sha1_f(tmp, b, c, d, round);
+    __ add(tmp2, tmp2, tmp);
+    __ add(tmp2, tmp2, tmp3);
+    __ mv(e, d);
+    __ mv(d, c);
+    __ rolw_imm(c, b, 30, t0);
+    __ mv(b, a);
+    __ mv(a, tmp2);
+  }
+
+  address generate_sha1_implCompress(bool multi_block, const char* name) {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+    __ enter();
+
+    RegSet saved_regs = RegSet::range(x18, x27);
+    if (multi_block) {
+      saved_regs += RegSet::of(x9);
+    }
+    __ push_reg(saved_regs, sp);
+
+    Register buf    = c_rarg0;
+    Register state  = c_rarg1;
+    Register offset = c_rarg2;
+    Register limit  = c_rarg3;
+    Register src    = x9;
+
+    Label L_done;
+    if (multi_block) {
+      __ sext(offset, offset, 32);
+      __ sext(limit, limit, 32);
+      __ sub(src, buf, offset);
+      __ bgt(offset, limit, L_done, /* is_far */ true);
+      __ add(limit, src, limit);
+    }
+
+    const Register a = x14, b = x15, c = x16, d = x17, e = x28;
+    Register ws[9] = {x29, x30, x31, x18, x19, x20, x21, x22, x23};
+    const Register cur_k = x24;
+    const Register cur_w = x25;
+    const Register prev_ab = x26, prev_cd = x27;
+    const Register prev_e = offset;
+
+    __ ld(a, Address(state, 0));
+    __ srli(b, a, 32);
+    __ ld(c, Address(state, 8));
+    __ srli(d, c, 32);
+    __ lw(e, Address(state, 16));
+
+    Label L_sha1_loop;
+    __ bind(L_sha1_loop);
+
+    __ slli(t0, b, 32);
+    __ zext(prev_ab, a, 32);
+    __ orr(prev_ab, prev_ab, t0);
+    __ slli(t0, d, 32);
+    __ zext(prev_cd, c, 32);
+    __ orr(prev_cd, prev_cd, t0);
+    __ mv(prev_e, e);
+
+    for (int round = 0; round < 80; round++) {
+      sha1_prepare_k(cur_k, round);
+      sha1_prepare_w(cur_w, ws, buf, round);
+      sha1_process_round(a, b, c, d, e, cur_k, cur_w, t2, round);
+    }
+
+    __ add(a, a, prev_ab);
+    __ srli(prev_ab, prev_ab, 32);
+    __ add(b, b, prev_ab);
+    __ add(c, c, prev_cd);
+    __ srli(prev_cd, prev_cd, 32);
+    __ add(d, d, prev_cd);
+    __ add(e, e, prev_e);
+
+    if (multi_block) {
+      __ addi(buf, buf, 64);
+      __ bge(limit, buf, L_sha1_loop, /* is_far */ true);
+    }
+
+    __ zext(a, a, 32);
+    __ slli(b, b, 32);
+    __ orr(a, a, b);
+    __ sd(a, Address(state, 0));
+    __ zext(c, c, 32);
+    __ slli(d, d, 32);
+    __ orr(c, c, d);
+    __ sd(c, Address(state, 8));
+    __ sw(e, Address(state, 16));
+
+    __ bind(L_done);
+    if (multi_block) {
+      __ sub(c_rarg0, buf, src);
+      __ sext(c_rarg0, c_rarg0, 32);
+    }
+    __ pop_reg(saved_regs, sp);
+    __ leave();
+    __ ret();
+    return start;
+  }
+
+  void sha256_round(Register a, Register b, Register c, Register d,
+                    Register e, Register f, Register g, Register h,
+                    Register w_ptr, Register k_ptr, int step) {
+    __ lw(x14, Address(w_ptr, step * 4));
+    __ lw(x15, Address(k_ptr, step * 4));
+    __ addw(x14, x14, x15);
+    __ addw(x14, x14, h);
+    // Sigma1(e) = ROR32(e, 6) ^ ROR32(e, 11) ^ ROR32(e, 25)
+    __ rorw_imm(x15, e, 6, t0);
+    __ rorw_imm(x16, e, 11, t0);
+    __ rorw_imm(x17, e, 25, t0);
+    __ xorr(x15, x15, x16);
+    __ xorr(x15, x15, x17);
+    __ addw(x14, x14, x15);
+    // Ch(e, f, g) = (e & f) ^ (~e & g)
+    __ andr(x15, e, f);
+    __ andn(x16, g, e, t0);
+    __ xorr(x15, x15, x16);
+    __ addw(x14, x14, x15); // x14 = T1
+    __ addw(d, d, x14);     // d += T1
+    // Sigma0(a) = ROR32(a, 2) ^ ROR32(a, 13) ^ ROR32(a, 22)
+    __ rorw_imm(x15, a, 2, t0);
+    __ rorw_imm(x16, a, 13, t0);
+    __ rorw_imm(x17, a, 22, t0);
+    __ xorr(x15, x15, x16);
+    __ xorr(x15, x15, x17);
+    // Maj(a, b, c) = (a & b) ^ (c & (a ^ b))
+    __ xorr(x16, a, b);
+    __ andr(x16, x16, c);
+    __ andr(x17, a, b);
+    __ xorr(x16, x16, x17);
+    __ addw(x15, x15, x16); // x15 = T2
+    __ addw(h, x14, x15);   // h = T1 + T2
+  }
+
+  address generate_sha256_implCompress(bool multi_block, const char* name) {
+    static const uint32_t K256[64] = {
+      0x428a2f98UL, 0x71374491UL, 0xb5c0fbcfUL, 0xe9b5dba5UL,
+      0x3956c25bUL, 0x59f111f1UL, 0x923f82a4UL, 0xab1c5ed5UL,
+      0xd807aa98UL, 0x12835b01UL, 0x243185beUL, 0x550c7dc3UL,
+      0x72be5d74UL, 0x80deb1feUL, 0x9bdc06a7UL, 0xc19bf174UL,
+      0xe49b69c1UL, 0xefbe4786UL, 0x0fc19dc6UL, 0x240ca1ccUL,
+      0x2de92c6fUL, 0x4a7484aaUL, 0x5cb0a9dcUL, 0x76f988daUL,
+      0x983e5152UL, 0xa831c66dUL, 0xb00327c8UL, 0xbf597fc7UL,
+      0xc6e00bf3UL, 0xd5a79147UL, 0x06ca6351UL, 0x14292967UL,
+      0x27b70a85UL, 0x2e1b2138UL, 0x4d2c6dfcUL, 0x53380d13UL,
+      0x650a7354UL, 0x766a0abbUL, 0x81c2c92eUL, 0x92722c85UL,
+      0xa2bfe8a1UL, 0xa81a664bUL, 0xc24b8b70UL, 0xc76c51a3UL,
+      0xd192e819UL, 0xd6990624UL, 0xf40e3585UL, 0x106aa070UL,
+      0x19a4c116UL, 0x1e376c08UL, 0x2748774cUL, 0x34b0bcb5UL,
+      0x391c0cb3UL, 0x4ed8aa4aUL, 0x5b9cca4fUL, 0x682e6ff3UL,
+      0x748f82eeUL, 0x78a5636fUL, 0x84c87814UL, 0x8cc70208UL,
+      0x90befffaUL, 0xa4506cebUL, 0xbef9a3f7UL, 0xc67178f2UL
+    };
+
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+    __ enter();
+
+    RegSet saved_regs = RegSet::range(x18, x27);
+    __ push_reg(saved_regs, sp);
+    __ addi(sp, sp, -256); // 64 * 4 bytes for W[0..63]
+
+    Register buf   = c_rarg0;
+    Register state = c_rarg1;
+    Register ofs   = c_rarg2;
+    Register limit = c_rarg3;
+
+    Label L_done, L_sha256_loop, L_w_loop, L_round_loop;
+    if (multi_block) {
+      __ sext(ofs, ofs, 32);
+      __ sext(limit, limit, 32);
+      __ bgt(ofs, limit, L_done, /* is_far */ true);
+    }
+
+    const Register a = x18, b = x19, c = x20, d = x21;
+    const Register e = x22, f = x23, g = x24, h = x25;
+    const Register k_ptr = x26, w_ptr = x27;
+
+    __ bind(L_sha256_loop);
+
+    // 1. Load W[0..15] from buf (big-endian 32-bit words)
+    for (int i = 0; i < 16; i++) {
+      __ lwu(x14, Address(buf, i * 4));
+      __ revbw(x14, x14, t0, t1);
+      __ sw(x14, Address(sp, i * 4));
+    }
+
+    // 2. Expand W[16..63]
+    __ addi(w_ptr, sp, 16 * 4);
+    __ addi(x28, sp, 64 * 4);
+    __ bind(L_w_loop);
+    __ lw(x14, Address(w_ptr, -15 * 4));
+    __ rorw_imm(x15, x14, 7, t0);
+    __ rorw_imm(x16, x14, 18, t0);
+    __ srliw(x14, x14, 3);
+    __ xorr(x15, x15, x16);
+    __ xorr(x14, x15, x14); // sigma0
+
+    __ lw(x15, Address(w_ptr, -2 * 4));
+    __ rorw_imm(x16, x15, 17, t0);
+    __ rorw_imm(x17, x15, 19, t0);
+    __ srliw(x15, x15, 10);
+    __ xorr(x16, x16, x17);
+    __ xorr(x15, x16, x15); // sigma1
+
+    __ lw(x16, Address(w_ptr, -16 * 4));
+    __ lw(x17, Address(w_ptr, -7 * 4));
+    __ addw(x14, x14, x15);
+    __ addw(x16, x16, x17);
+    __ addw(x14, x14, x16);
+    __ sw(x14, Address(w_ptr, 0));
+    __ addi(w_ptr, w_ptr, 4);
+    __ blt(w_ptr, x28, L_w_loop);
+
+    // 3. Load state[0..7] into a..h
+    __ lw(a, Address(state, 0));
+    __ lw(b, Address(state, 4));
+    __ lw(c, Address(state, 8));
+    __ lw(d, Address(state, 12));
+    __ lw(e, Address(state, 16));
+    __ lw(f, Address(state, 20));
+    __ lw(g, Address(state, 24));
+    __ lw(h, Address(state, 28));
+
+    // 4. 64 rounds (8 iterations of 8-way unrolled rounds)
+    __ mv(w_ptr, sp);
+    __ li(k_ptr, (intptr_t)K256);
+    __ addi(x28, sp, 64 * 4);
+    __ bind(L_round_loop);
+    sha256_round(a, b, c, d, e, f, g, h, w_ptr, k_ptr, 0);
+    sha256_round(h, a, b, c, d, e, f, g, w_ptr, k_ptr, 1);
+    sha256_round(g, h, a, b, c, d, e, f, w_ptr, k_ptr, 2);
+    sha256_round(f, g, h, a, b, c, d, e, w_ptr, k_ptr, 3);
+    sha256_round(e, f, g, h, a, b, c, d, w_ptr, k_ptr, 4);
+    sha256_round(d, e, f, g, h, a, b, c, w_ptr, k_ptr, 5);
+    sha256_round(c, d, e, f, g, h, a, b, w_ptr, k_ptr, 6);
+    sha256_round(b, c, d, e, f, g, h, a, w_ptr, k_ptr, 7);
+    __ addi(w_ptr, w_ptr, 32);
+    __ addi(k_ptr, k_ptr, 32);
+    __ blt(w_ptr, x28, L_round_loop);
+
+    // 5. Add working vars back to state[0..7]
+    Register state_regs[8] = {a, b, c, d, e, f, g, h};
+    for (int i = 0; i < 8; i++) {
+      __ lw(t0, Address(state, i * 4));
+      __ addw(state_regs[i], state_regs[i], t0);
+      __ sw(state_regs[i], Address(state, i * 4));
+    }
+
+    if (multi_block) {
+      __ addi(buf, buf, 64);
+      __ addiw(ofs, ofs, 64);
+      __ ble(ofs, limit, L_sha256_loop, /* is_far */ true);
+    }
+
+    __ bind(L_done);
+    if (multi_block) {
+      __ mv(c_rarg0, ofs);
+    }
+    __ addi(sp, sp, 256);
+    __ pop_reg(saved_regs, sp);
+    __ leave();
+    __ ret();
+    return start;
+  }
+
+  void sha512_round(Register a, Register b, Register c, Register d,
+                    Register e, Register f, Register g, Register h,
+                    Register w_ptr, Register k_ptr, int step) {
+    __ ld(x14, Address(w_ptr, step * 8));
+    __ ld(x15, Address(k_ptr, step * 8));
+    __ add(x14, x14, x15);
+    __ add(x14, x14, h);
+    // Sigma1(e) = ROR64(e, 14) ^ ROR64(e, 18) ^ ROR64(e, 41)
+    __ ror_imm(x15, e, 14, t0);
+    __ ror_imm(x16, e, 18, t0);
+    __ ror_imm(x17, e, 41, t0);
+    __ xorr(x15, x15, x16);
+    __ xorr(x15, x15, x17);
+    __ add(x14, x14, x15);
+    // Ch(e, f, g) = (e & f) ^ (~e & g)
+    __ andr(x15, e, f);
+    __ andn(x16, g, e, t0);
+    __ xorr(x15, x15, x16);
+    __ add(x14, x14, x15); // x14 = T1
+    __ add(d, d, x14);     // d += T1
+    // Sigma0(a) = ROR64(a, 28) ^ ROR64(a, 34) ^ ROR64(a, 39)
+    __ ror_imm(x15, a, 28, t0);
+    __ ror_imm(x16, a, 34, t0);
+    __ ror_imm(x17, a, 39, t0);
+    __ xorr(x15, x15, x16);
+    __ xorr(x15, x15, x17);
+    // Maj(a, b, c) = (a & b) ^ (c & (a ^ b))
+    __ xorr(x16, a, b);
+    __ andr(x16, x16, c);
+    __ andr(x17, a, b);
+    __ xorr(x16, x16, x17);
+    __ add(x15, x15, x16); // x15 = T2
+    __ add(h, x14, x15);   // h = T1 + T2
+  }
+
+  address generate_sha512_implCompress(bool multi_block, const char* name) {
+    static const uint64_t K512[80] = {
+      0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
+      0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+      0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+      0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+      0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
+      0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+      0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
+      0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+      0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+      0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+      0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
+      0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+      0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
+      0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+      0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+      0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+      0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
+      0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+      0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
+      0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL
+    };
+
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", name);
+    address start = __ pc();
+    __ enter();
+
+    RegSet saved_regs = RegSet::range(x18, x27);
+    __ push_reg(saved_regs, sp);
+    __ addi(sp, sp, -640); // 80 * 8 bytes for W[0..79]
+
+    Register buf   = c_rarg0;
+    Register state = c_rarg1;
+    Register ofs   = c_rarg2;
+    Register limit = c_rarg3;
+
+    Label L_done, L_sha512_loop, L_w_loop, L_round_loop;
+    if (multi_block) {
+      __ sext(ofs, ofs, 32);
+      __ sext(limit, limit, 32);
+      __ bgt(ofs, limit, L_done, /* is_far */ true);
+    }
+
+    const Register a = x18, b = x19, c = x20, d = x21;
+    const Register e = x22, f = x23, g = x24, h = x25;
+    const Register k_ptr = x26, w_ptr = x27;
+
+    __ bind(L_sha512_loop);
+
+    // 1. Load W[0..15] from buf (big-endian 64-bit words)
+    for (int i = 0; i < 16; i++) {
+      __ ld(x14, Address(buf, i * 8));
+      __ revb(x14, x14, t0, t1);
+      __ sd(x14, Address(sp, i * 8));
+    }
+
+    // 2. Expand W[16..79]
+    __ addi(w_ptr, sp, 16 * 8);
+    __ addi(x28, sp, 80 * 8);
+    __ bind(L_w_loop);
+    __ ld(x14, Address(w_ptr, -15 * 8));
+    __ ror_imm(x15, x14, 1, t0);
+    __ ror_imm(x16, x14, 8, t0);
+    __ srli(x14, x14, 7);
+    __ xorr(x15, x15, x16);
+    __ xorr(x14, x15, x14); // sigma0
+
+    __ ld(x15, Address(w_ptr, -2 * 8));
+    __ ror_imm(x16, x15, 19, t0);
+    __ ror_imm(x17, x15, 61, t0);
+    __ srli(x15, x15, 6);
+    __ xorr(x16, x16, x17);
+    __ xorr(x15, x16, x15); // sigma1
+
+    __ ld(x16, Address(w_ptr, -16 * 8));
+    __ ld(x17, Address(w_ptr, -7 * 8));
+    __ add(x14, x14, x15);
+    __ add(x16, x16, x17);
+    __ add(x14, x14, x16);
+    __ sd(x14, Address(w_ptr, 0));
+    __ addi(w_ptr, w_ptr, 8);
+    __ blt(w_ptr, x28, L_w_loop);
+
+    // 3. Load state[0..7] into a..h
+    __ ld(a, Address(state, 0));
+    __ ld(b, Address(state, 8));
+    __ ld(c, Address(state, 16));
+    __ ld(d, Address(state, 24));
+    __ ld(e, Address(state, 32));
+    __ ld(f, Address(state, 40));
+    __ ld(g, Address(state, 48));
+    __ ld(h, Address(state, 56));
+
+    // 4. 80 rounds (10 iterations of 8-way unrolled rounds)
+    __ mv(w_ptr, sp);
+    __ li(k_ptr, (intptr_t)K512);
+    __ addi(x28, sp, 80 * 8);
+    __ bind(L_round_loop);
+    sha512_round(a, b, c, d, e, f, g, h, w_ptr, k_ptr, 0);
+    sha512_round(h, a, b, c, d, e, f, g, w_ptr, k_ptr, 1);
+    sha512_round(g, h, a, b, c, d, e, f, w_ptr, k_ptr, 2);
+    sha512_round(f, g, h, a, b, c, d, e, w_ptr, k_ptr, 3);
+    sha512_round(e, f, g, h, a, b, c, d, w_ptr, k_ptr, 4);
+    sha512_round(d, e, f, g, h, a, b, c, w_ptr, k_ptr, 5);
+    sha512_round(c, d, e, f, g, h, a, b, w_ptr, k_ptr, 6);
+    sha512_round(b, c, d, e, f, g, h, a, w_ptr, k_ptr, 7);
+    __ addi(w_ptr, w_ptr, 64);
+    __ addi(k_ptr, k_ptr, 64);
+    __ blt(w_ptr, x28, L_round_loop);
+
+    // 5. Add working vars back to state[0..7]
+    Register state_regs[8] = {a, b, c, d, e, f, g, h};
+    for (int i = 0; i < 8; i++) {
+      __ ld(t0, Address(state, i * 8));
+      __ add(state_regs[i], state_regs[i], t0);
+      __ sd(state_regs[i], Address(state, i * 8));
+    }
+
+    if (multi_block) {
+      __ addi(buf, buf, 128);
+      __ addiw(ofs, ofs, 128);
+      __ ble(ofs, limit, L_sha512_loop, /* is_far */ true);
+    }
+
+    __ bind(L_done);
+    if (multi_block) {
+      __ mv(c_rarg0, ofs);
+    }
+    __ addi(sp, sp, 640);
+    __ pop_reg(saved_regs, sp);
+    __ leave();
+    __ ret();
+    return start;
+  }
+
+  void aes_load_keys(const Register &key, VectorRegister *working_vregs, int rounds) {
+    const int step = 16;
+    for (int i = 0; i < rounds; i++) {
+      __ vle32_v(working_vregs[i], key);
+      // The keys are stored in little-endian array, while we need
+      // to operate in big-endian.
+      // So performing an endian-swap here with vrev8.v instruction
+      __ vrev8_v(working_vregs[i], working_vregs[i]);
+      __ addi(key, key, step);
+    }
+  }
+
+  void aes_encrypt(const VectorRegister &res, VectorRegister *working_vregs, int rounds) {
+    assert(rounds <= 15, "rounds should be less than or equal to working_vregs size");
+
+    __ vxor_vv(res, res, working_vregs[0]);
+    for (int i = 1; i < rounds - 1; i++) {
+      __ vaesem_vv(res, working_vregs[i]);
+    }
+    __ vaesef_vv(res, working_vregs[rounds - 1]);
+  }
+
+  // Arguments:
+  //
+  // Inputs:
+  //   c_rarg0   - source byte array address
+  //   c_rarg1   - destination byte array address
+  //   c_rarg2   - sessionKe (key) in little endian int array
+  //
+  address generate_aescrypt_encryptBlock() {
+    assert(UseAESIntrinsics, "need AES instructions (Zvkned extension) support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "aescrypt_encryptBlock");
+
+    Label L_aes128, L_aes192;
+
+    const Register from        = c_rarg0;  // source array address
+    const Register to          = c_rarg1;  // destination array address
+    const Register key         = c_rarg2;  // key array address
+    const Register keylen      = c_rarg3;
+
+    VectorRegister working_vregs[] = {
+      v4, v5, v6, v7, v8, v9, v10, v11,
+      v12, v13, v14, v15, v16, v17, v18
+    };
+    const VectorRegister res   = v19;
+
+    address start = __ pc();
+    __ enter();
+
+    __ lwu(keylen, Address(key, arrayOopDesc::length_offset_in_bytes() - arrayOopDesc::base_offset_in_bytes(T_INT)));
+
+    __ vsetivli(x0, 4, Assembler::e32, Assembler::m1);
+    __ vle32_v(res, from);
+
+    __ mv(t2, 52); // key length could be only {11, 13, 15} * 4 = {44, 52, 60}
+    __ bltu(keylen, t2, L_aes128);
+    __ beq(keylen, t2, L_aes192);
+    // Else we fallthrough to the biggest case (256-bit key size)
+
+    // Note: the following function performs key += 15*16
+    aes_load_keys(key, working_vregs, 15);
+    aes_encrypt(res, working_vregs, 15);
+    __ vse32_v(res, to);
+    __ mv(c_rarg0, zr);
+    __ leave();
+    __ ret();
+
+    __ bind(L_aes192);
+    // Note: the following function performs key += 13*16
+    aes_load_keys(key, working_vregs, 13);
+    aes_encrypt(res, working_vregs, 13);
+    __ vse32_v(res, to);
+    __ mv(c_rarg0, zr);
+    __ leave();
+    __ ret();
+
+    __ bind(L_aes128);
+    // Note: the following function performs key += 11*16
+    aes_load_keys(key, working_vregs, 11);
+    aes_encrypt(res, working_vregs, 11);
+    __ vse32_v(res, to);
+    __ mv(c_rarg0, zr);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  void aes_decrypt(const VectorRegister &res, VectorRegister *working_vregs, int rounds) {
+    assert(rounds <= 15, "rounds should be less than or equal to working_vregs size");
+
+    __ vxor_vv(res, res, working_vregs[rounds - 1]);
+    for (int i = rounds - 2; i > 0; i--) {
+      __ vaesdm_vv(res, working_vregs[i]);
+    }
+    __ vaesdf_vv(res, working_vregs[0]);
+  }
+
+  // Arguments:
+  //
+  // Inputs:
+  //   c_rarg0   - source byte array address
+  //   c_rarg1   - destination byte array address
+  //   c_rarg2   - sessionKe (key) in little endian int array
+  //
+  address generate_aescrypt_decryptBlock() {
+    assert(UseAESIntrinsics, "need AES instructions (Zvkned extension) support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "aescrypt_decryptBlock");
+
+    Label L_aes128, L_aes192;
+
+    const Register from        = c_rarg0;  // source array address
+    const Register to          = c_rarg1;  // destination array address
+    const Register key         = c_rarg2;  // key array address
+    const Register keylen      = c_rarg3;
+
+    VectorRegister working_vregs[] = {
+      v4, v5, v6, v7, v8, v9, v10, v11,
+      v12, v13, v14, v15, v16, v17, v18
+    };
+    const VectorRegister res   = v19;
+
+    address start = __ pc();
+    __ enter(); // required for proper stackwalking of RuntimeStub frame
+
+    __ lwu(keylen, Address(key, arrayOopDesc::length_offset_in_bytes() - arrayOopDesc::base_offset_in_bytes(T_INT)));
+
+    __ vsetivli(x0, 4, Assembler::e32, Assembler::m1);
+    __ vle32_v(res, from);
+
+    __ mv(t2, 52); // key length could be only {11, 13, 15} * 4 = {44, 52, 60}
+    __ bltu(keylen, t2, L_aes128);
+    __ beq(keylen, t2, L_aes192);
+    // Else we fallthrough to the biggest case (256-bit key size)
+
+    // Note: the following function performs key += 15*16
+    aes_load_keys(key, working_vregs, 15);
+    aes_decrypt(res, working_vregs, 15);
+    __ vse32_v(res, to);
+    __ mv(c_rarg0, zr);
+    __ leave();
+    __ ret();
+
+    __ bind(L_aes192);
+    // Note: the following function performs key += 13*16
+    aes_load_keys(key, working_vregs, 13);
+    aes_decrypt(res, working_vregs, 13);
+    __ vse32_v(res, to);
+    __ mv(c_rarg0, zr);
+    __ leave();
+    __ ret();
+
+    __ bind(L_aes128);
+    // Note: the following function performs key += 11*16
+    aes_load_keys(key, working_vregs, 11);
+    aes_decrypt(res, working_vregs, 11);
+    __ vse32_v(res, to);
+    __ mv(c_rarg0, zr);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  void cipherBlockChaining_encryptAESCrypt(int round, Register from, Register to, Register key,
+                                           Register rvec, Register input_len) {
+    const Register len = x29;
+
+    VectorRegister working_vregs[] = {
+      v1, v2, v3, v4, v5, v6, v7, v8,
+      v9, v10, v11, v12, v13, v14, v15
+    };
+
+    const unsigned int BLOCK_SIZE = 16;
+
+    __ mv(len, input_len);
+    // load init rvec
+    __ vsetivli(x0, 4, Assembler::e32, Assembler::m1);
+    __ vle32_v(v16, rvec);
+
+    aes_load_keys(key, working_vregs, round);
+    Label L_enc_loop;
+    __ bind(L_enc_loop);
+      // Encrypt from source by block size
+      __ vle32_v(v17, from);
+      __ addi(from, from, BLOCK_SIZE);
+      __ vxor_vv(v16, v16, v17);
+      aes_encrypt(v16, working_vregs, round);
+      __ vse32_v(v16, to);
+      __ addi(to, to, BLOCK_SIZE);
+      __ subi(len, len, BLOCK_SIZE);
+      __ bnez(len, L_enc_loop);
+
+    // save current rvec and return
+    __ vse32_v(v16, rvec);
+    __ mv(x10, input_len);
+    __ leave();
+    __ ret();
+  }
+
+  // Arguments:
+  //
+  // Inputs:
+  //   c_rarg0   - source byte array address
+  //   c_rarg1   - destination byte array address
+  //   c_rarg2   - K (key) in little endian int array
+  //   c_rarg3   - r vector byte array address
+  //   c_rarg4   - input length
+  //
+  // Output:
+  //   x10       - input length
+  //
+  address generate_cipherBlockChaining_encryptAESCrypt() {
+    assert(UseAESIntrinsics, "need AES instructions (Zvkned extension) support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "cipherBlockChaining_encryptAESCrypt");
+
+    const Register from       = c_rarg0;
+    const Register to         = c_rarg1;
+    const Register key        = c_rarg2;
+    const Register rvec       = c_rarg3;
+    const Register input_len  = c_rarg4;
+
+    const Register keylen     = x28;
+
+    address start = __ pc();
+    __ enter();
+
+    Label L_aes128, L_aes192;
+    // Compute #rounds for AES based on the length of the key array
+    __ lwu(keylen, Address(key, arrayOopDesc::length_offset_in_bytes() - arrayOopDesc::base_offset_in_bytes(T_INT)));
+    __ mv(t0, 52);
+    __ bltu(keylen, t0, L_aes128);
+    __ beq(keylen, t0, L_aes192);
+    // Else we fallthrough to the biggest case (256-bit key size)
+
+    // Note: the following function performs key += 15*16
+    cipherBlockChaining_encryptAESCrypt(15, from, to, key, rvec, input_len);
+
+    // Note: the following function performs key += 11*16
+    __ bind(L_aes128);
+    cipherBlockChaining_encryptAESCrypt(11, from, to, key, rvec, input_len);
+
+    // Note: the following function performs key += 13*16
+    __ bind(L_aes192);
+    cipherBlockChaining_encryptAESCrypt(13, from, to, key, rvec, input_len);
+
+    return start;
+  }
+
+  void cipherBlockChaining_decryptAESCrypt(int round, Register from, Register to, Register key,
+                                           Register rvec, Register input_len) {
+    const Register len = x29;
+
+    VectorRegister working_vregs[] = {
+      v1, v2, v3, v4, v5, v6, v7, v8,
+      v9, v10, v11, v12, v13, v14, v15
+    };
+
+    const unsigned int BLOCK_SIZE = 16;
+
+    __ mv(len, input_len);
+    // load init rvec
+    __ vsetivli(x0, 4, Assembler::e32, Assembler::m1);
+    __ vle32_v(v16, rvec);
+
+    aes_load_keys(key, working_vregs, round);
+    Label L_dec_loop;
+    // Decrypt from source by block size
+    __ bind(L_dec_loop);
+      __ vle32_v(v17, from);
+      __ addi(from, from, BLOCK_SIZE);
+      __ vmv_v_v(v18, v17);
+      aes_decrypt(v17, working_vregs, round);
+      __ vxor_vv(v17, v17, v16);
+      __ vse32_v(v17, to);
+      __ vmv_v_v(v16, v18);
+      __ addi(to, to, BLOCK_SIZE);
+      __ subi(len, len, BLOCK_SIZE);
+      __ bnez(len, L_dec_loop);
+
+    // save current rvec and return
+    __ vse32_v(v16, rvec);
+    __ mv(x10, input_len);
+    __ leave();
+    __ ret();
+  }
+
+  // Arguments:
+  //
+  // Inputs:
+  //   c_rarg0   - source byte array address
+  //   c_rarg1   - destination byte array address
+  //   c_rarg2   - K (key) in little endian int array
+  //   c_rarg3   - r vector byte array address
+  //   c_rarg4   - input length
+  //
+  // Output:
+  //   x10       - input length
+  //
+  address generate_cipherBlockChaining_decryptAESCrypt() {
+    assert(UseAESIntrinsics, "need AES instructions (Zvkned extension) support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "cipherBlockChaining_decryptAESCrypt");
+
+    const Register from        = c_rarg0;
+    const Register to          = c_rarg1;
+    const Register key         = c_rarg2;
+    const Register rvec        = c_rarg3;
+    const Register input_len   = c_rarg4;
+
+    const Register keylen      = x28;
+
+    address start = __ pc();
+    __ enter();
+
+    Label L_aes128, L_aes192;
+    // Compute #rounds for AES based on the length of the key array
+    __ lwu(keylen, Address(key, arrayOopDesc::length_offset_in_bytes() - arrayOopDesc::base_offset_in_bytes(T_INT)));
+    __ mv(t0, 52);
+    __ bltu(keylen, t0, L_aes128);
+    __ beq(keylen, t0, L_aes192);
+    // Else we fallthrough to the biggest case (256-bit key size)
+
+    // Note: the following function performs key += 15*16
+    cipherBlockChaining_decryptAESCrypt(15, from, to, key, rvec, input_len);
+
+    // Note: the following function performs key += 11*16
+    __ bind(L_aes128);
+    cipherBlockChaining_decryptAESCrypt(11, from, to, key, rvec, input_len);
+
+    // Note: the following function performs key += 13*16
+    __ bind(L_aes192);
+    cipherBlockChaining_decryptAESCrypt(13, from, to, key, rvec, input_len);
+
+    return start;
+  }
+
+  void ghash_loop(Register state, Register subkeyH, Register data, Register blocks,
+                  VectorRegister vtmp1, VectorRegister vtmp2, VectorRegister vtmp3) {
+    VectorRegister partial_hash = vtmp1;
+    VectorRegister hash_subkey  = vtmp2;
+    VectorRegister cipher_text  = vtmp3;
+
+    const unsigned int BLOCK_SIZE = 16;
+
+    __ vsetivli(x0, 2, Assembler::e64, Assembler::m1);
+    __ vle64_v(hash_subkey, subkeyH);
+    __ vrev8_v(hash_subkey, hash_subkey);
+    __ vle64_v(partial_hash, state);
+    __ vrev8_v(partial_hash, partial_hash);
+
+    __ vsetivli(x0, 4, Assembler::e32, Assembler::m1);
+    Label L_ghash_loop;
+    __ bind(L_ghash_loop);
+      __ vle32_v(cipher_text, data);
+      __ addi(data, data, BLOCK_SIZE);
+      __ vghsh_vv(partial_hash, hash_subkey, cipher_text);
+      __ subi(blocks, blocks, 1);
+      __ bnez(blocks, L_ghash_loop);
+
+    __ vsetivli(x0, 2, Assembler::e64, Assembler::m1);
+    __ vrev8_v(partial_hash, partial_hash);
+    __ vse64_v(partial_hash, state);
+  }
+
+  /**
+   *  Arguments:
+   *
+   *  Input:
+   *  c_rarg0   - current state address
+   *  c_rarg1   - H key address
+   *  c_rarg2   - data address
+   *  c_rarg3   - number of blocks
+   *
+   *  Output:
+   *  Updated state at c_rarg0
+   */
+  address generate_ghash_processBlocks() {
+    assert(UseGHASHIntrinsics, "need GHASH instructions (Zvkg extension) and Zvbb support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "ghash_processBlocks");
+
+    address start = __ pc();
+    __ enter();
+
+    Register state   = c_rarg0;
+    Register subkeyH = c_rarg1;
+    Register data    = c_rarg2;
+    Register blocks  = c_rarg3;
+
+    VectorRegister vtmp1 = v1;
+    VectorRegister vtmp2 = v2;
+    VectorRegister vtmp3 = v3;
+
+    ghash_loop(state, subkeyH, data, blocks, vtmp1, vtmp2, vtmp3);
+
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  // -------------------------------------------------------------
   // Phase 1 (generate_initial) and Phase 2 (generate_all)
   // -------------------------------------------------------------
   void generate_initial() {
@@ -2665,6 +3586,30 @@ class StubGenerator: public StubCodeGenerator {
       StubRoutines::_montgomerySquare = g.generate_square();
     }
 #endif // COMPILER2
+
+    if (UseAESIntrinsics) {
+      StubRoutines::_aescrypt_encryptBlock = generate_aescrypt_encryptBlock();
+      StubRoutines::_aescrypt_decryptBlock = generate_aescrypt_decryptBlock();
+      StubRoutines::_cipherBlockChaining_encryptAESCrypt = generate_cipherBlockChaining_encryptAESCrypt();
+      StubRoutines::_cipherBlockChaining_decryptAESCrypt = generate_cipherBlockChaining_decryptAESCrypt();
+    }
+
+    if (UseGHASHIntrinsics) {
+      StubRoutines::_ghash_processBlocks = generate_ghash_processBlocks();
+    }
+
+    if (UseSHA1Intrinsics) {
+      StubRoutines::_sha1_implCompress   = generate_sha1_implCompress(false, "sha1_implCompress");
+      StubRoutines::_sha1_implCompressMB = generate_sha1_implCompress(true,  "sha1_implCompressMB");
+    }
+    if (UseSHA256Intrinsics) {
+      StubRoutines::_sha256_implCompress   = generate_sha256_implCompress(false, "sha256_implCompress");
+      StubRoutines::_sha256_implCompressMB = generate_sha256_implCompress(true,  "sha256_implCompressMB");
+    }
+    if (UseSHA512Intrinsics) {
+      StubRoutines::_sha512_implCompress   = generate_sha512_implCompress(false, "sha512_implCompress");
+      StubRoutines::_sha512_implCompressMB = generate_sha512_implCompress(true,  "sha512_implCompressMB");
+    }
 
     generate_compare_long_strings();
 

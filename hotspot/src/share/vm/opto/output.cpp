@@ -1171,6 +1171,7 @@ CodeBuffer* Compile::init_buffer(uint* blk_starts) {
   cb->initialize_consts_size(const_req);
   cb->initialize_stubs_size(stub_req);
   cb->initialize_oop_recorder(env()->oop_recorder());
+  cb->set_finalize_stubs(true);
 
   // fill in the nop array for bundling computations
   MachNode *_nop_list[Bundle::_nop_count];
@@ -1659,6 +1660,11 @@ void Compile::fill_buffer(CodeBuffer* cb, uint* blk_starts) {
       // just need a different entry point address.
       _code_offsets.set_value(CodeOffsets::DeoptMH, HandlerImpl::emit_deopt_handler(*cb));
     }
+  }
+
+  if (!cb->finalize_stubs()) {
+    C->record_failure("CodeCache is full");
+    return;
   }
 
   // One last check for failed CodeBuffer::expand:

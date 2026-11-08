@@ -41,7 +41,12 @@ class VM_Version : public Abstract_VM_Version {
     CPU_ZBA    = (1 << 6),
     CPU_ZBB    = (1 << 7),
     CPU_ZBS    = (1 << 8),
-    CPU_ZICOND = (1 << 9)
+    CPU_ZICOND = (1 << 9),
+    CPU_RV64V  = (1 << 10),
+    CPU_ZVBB   = (1 << 11),
+    CPU_ZVBC   = (1 << 12),
+    CPU_ZVKG   = (1 << 13),
+    CPU_ZVKNED = (1 << 14)
   };
 
  protected:
@@ -64,6 +69,11 @@ class VM_Version : public Abstract_VM_Version {
   static bool supports_zbb()    { return (_cpuFeatures & CPU_ZBB) != 0; }
   static bool supports_zbs()    { return (_cpuFeatures & CPU_ZBS) != 0; }
   static bool supports_zicond() { return (_cpuFeatures & CPU_ZICOND) != 0; }
+  static bool supports_rv64v()  { return (_cpuFeatures & CPU_RV64V) != 0; }
+  static bool supports_zvbb()   { return (_cpuFeatures & CPU_ZVBB) != 0; }
+  static bool supports_zvbc()   { return (_cpuFeatures & CPU_ZVBC) != 0; }
+  static bool supports_zvkg()   { return (_cpuFeatures & CPU_ZVKG) != 0; }
+  static bool supports_zvkned() { return (_cpuFeatures & CPU_ZVKNED) != 0; }
   static bool supports_cx8()    { return true; }
 };
 

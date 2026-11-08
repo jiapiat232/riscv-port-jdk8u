@@ -393,6 +393,8 @@ class Compile : public Phase {
   // Parsing, optimization
   PhaseGVN*             _initial_gvn;           // Results of parse-time PhaseGVN
   Unique_Node_List*     _for_igvn;              // Initial work-list for next round of Iterative GVN
+  GrowableArray<Node*>* _for_post_loop_igvn;    // List of nodes for Iterative GVN after loop opts
+  bool                  _post_loop_opts_phase;  // Loop opts are finished
   WarmCallInfo*         _warm_calls;            // Sorted work-list for heat-based inlining.
 
   GrowableArray<CallGenerator*> _late_inlines;        // List of CallGenerators to be revisited after
@@ -709,6 +711,15 @@ class Compile : public Phase {
   int   range_check_cast_count()       const { return _range_check_casts->length(); }
   // Remove all range check dependent CastIINodes.
   void  remove_range_check_casts(PhaseIterGVN &igvn);
+
+  // Manage nodes for Iterative GVN after loop optimizations are finished
+  void record_for_post_loop_opts_igvn(Node* n);
+  void remove_for_post_loop_opts_igvn(Node* n);
+  void process_for_post_loop_opts_igvn(PhaseIterGVN& igvn);
+
+  void set_post_loop_opts_phase()   { _post_loop_opts_phase = true;  }
+  void reset_post_loop_opts_phase() { _post_loop_opts_phase = false; }
+  bool is_post_loop_opts_phase() const { return _post_loop_opts_phase; }
 
   // remove the opaque nodes that protect the predicates so that the unused checks and
   // uncommon traps will be eliminated from the graph.

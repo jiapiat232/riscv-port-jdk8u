@@ -429,6 +429,13 @@ void Compile::remove_useless_nodes(Unique_Node_List &useful) {
       remove_expensive_node(n);
     }
   }
+  // Remove useless post loop igvn nodes
+  for (int i = _for_post_loop_igvn->length() - 1; i >= 0; i--) {
+    Node* n = _for_post_loop_igvn->at(i);
+    if (!useful.member(n)) {
+      _for_post_loop_igvn->remove_at(i);
+    }
+  }
   // clean up the late inline lists
   remove_useless_late_inlines(&_string_late_inlines, useful);
   remove_useless_late_inlines(&_boxing_late_inlines, useful);
@@ -1165,6 +1172,8 @@ void Compile::Init(int aliaslevel) {
   _predicate_opaqs = new(comp_arena()) GrowableArray<Node*>(comp_arena(), 8,  0, NULL);
   _expensive_nodes = new(comp_arena()) GrowableArray<Node*>(comp_arena(), 8,  0, NULL);
   _range_check_casts = new(comp_arena()) GrowableArray<Node*>(comp_arena(), 8,  0, NULL);
+  _for_post_loop_igvn = new(comp_arena()) GrowableArray<Node*>(comp_arena(), 8,  0, NULL);
+  reset_post_loop_opts_phase();
   register_library_intrinsics();
 #ifdef ASSERT
   _type_verify_symmetry = true;
@@ -1930,6 +1939,30 @@ void Compile::remove_range_check_casts(PhaseIterGVN &igvn) {
   assert(range_check_cast_count() == 0, "should be empty");
 }
 
+void Compile::record_for_post_loop_opts_igvn(Node* n) {
+  if (!_for_post_loop_igvn->contains(n)) {
+    _for_post_loop_igvn->append(n);
+  }
+}
+
+void Compile::remove_for_post_loop_opts_igvn(Node* n) {
+  if (_for_post_loop_igvn->contains(n)) {
+    _for_post_loop_igvn->remove(n);
+  }
+}
+
+void Compile::process_for_post_loop_opts_igvn(PhaseIterGVN& igvn) {
+  set_post_loop_opts_phase();
+  if (_for_post_loop_igvn->length() > 0) {
+    for (int i = 0; i < _for_post_loop_igvn->length(); i++) {
+      Node* n = _for_post_loop_igvn->at(i);
+      igvn._worklist.push(n);
+    }
+    _for_post_loop_igvn->clear();
+    igvn.optimize();
+  }
+}
+
 // StringOpts and late inlining of string methods
 void Compile::inline_string_calls(bool parse_time) {
   {
@@ -2301,6 +2334,9 @@ void Compile::Optimize() {
     C->remove_range_check_casts(igvn);
     igvn.optimize();
   }
+
+  process_for_post_loop_opts_igvn(igvn);
+  if (failing())  return;
 
   {
     NOT_PRODUCT( TracePhase t2("macroExpand", &_t_macroExpand, TimeCompiler); )

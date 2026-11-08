@@ -2,6 +2,16 @@
 
 本文档旨在供 **人类开发者** 与 **AI Coding Agent** 快速在 Apple Silicon Mac（Darwin aarch64）上拉起全套开箱即用的 JDK 8u RISC-V 交叉编译、运行与指令级单步调试流水线。
 
+> [!IMPORTANT]
+> **AI Coding Agent 容器调用铁律（防 `command not found: docker` 与 `No such container` 错误）**：
+> 1. **非交互式 Zsh `PATH` 注入**：macOS 非交互式 Shell 默认不包含 Docker 路径，每次调用 `run_command` 必须前置：
+>    `export PATH="$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH"`
+> 2. **无常驻命名容器（严禁盲目 `docker exec riscv-jdk8u-dev`）**：本项目采用无状态一次性容器模式（镜像名：**`jdk8u-riscv-builder:latest`**），不存在名为 `riscv-jdk8u-dev` 的常驻容器！所有容器内命令统一通过以下标准范式或 [`docker/make.sh`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/make.sh)、[`docker/qemu-java.sh`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/qemu-java.sh) 执行：
+>    ```bash
+>    export PATH="$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH"
+>    docker run --rm -v /Users/wujiahua/code/riscv-port-jdk8u:/workspace jdk8u-riscv-builder:latest bash -c "cd /workspace && ..."
+>    ```
+
 ---
 
 ## 一、环境拓扑与架构设计
@@ -213,5 +223,158 @@ flowchart TD
 * **远程 Linux 物理服务器环境**：
   * 开发者在 Bash 终端中执行 `export http_proxy=http://127.0.0.1:<port>` 或使用公司内网代理；
   * `docker/build-image.sh` 会自动读取宿主机的环境变量 `$http_proxy` 与 `$https_proxy` 并注入构建，确保无论在任何网络拓扑下，均能稳定直连官方源。
+
+---
+
+## 七、混合工具链演进：Ubuntu 20.04 (GCC 9.4) + Ubuntu 24.04 (QEMU 8.2.2) 与二进制包装器架构
+
+随着 Phase 7 / Phase 8 引入 RISC-V 现代扩展指令集（**`Zba` / `Zbb` / `Zbs` Bitmanip v1.0**、**`Zicond` 条件置零 v1.0**、**`RVV 1.0` 向量扩展** 以及 Linux **`riscv_hwprobe` (syscall 258)**），工具链与测试基础设施经历了关键的架构升级：
+
+### 7.1 为什么采用“Ubuntu 20.04 编译底座 + Ubuntu 24.04 (`noble`) QEMU 8.2.2”混合架构？
+
+| 维度 | 纯 Ubuntu 20.04 (`focal`) | 纯 Ubuntu 24.04 (`noble`) | **本项目混合架构（Focal 底座 + Noble `qemu-user-static`）** |
+| :--- | :--- | :--- | :--- |
+| **交叉编译器** | `gcc-9-riscv64-linux-gnu` (9.4.0) | `gcc-13-riscv64-linux-gnu` (13.2.0) | **`gcc-9-riscv64-linux-gnu` (9.4.0)** |
+| **目标 Glibc Sysroot** | `glibc 2.31`（高兼容性基线） | `glibc 2.39`（无法在旧系统运行） | **`glibc 2.31` (`/usr/riscv64-linux-gnu`)** |
+| **JDK 8u C++98 兼容性** | 原生零报错支持 | GCC 13 对旧式 C89/C++98 语法大量报错 | **原生零报错支持** |
+| **QEMU 版本** | `QEMU 4.2.1` (2019 年发布) | `QEMU 8.2.2` (2024 年发布) | **`QEMU 8.2.2` (`1:8.2.2+ds-0ubuntu1`)** |
+| **RISC-V 新指令支持** | 仅支持 `rv64imafdc`，执行 `Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0` 直接抛 `SIGILL` | 完整支持 `Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0` 与 `riscv_hwprobe` | **完整支持 `Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0` 与 `riscv_hwprobe`** |
+
+* **实现原理**：
+  * `qemu-user-static`（`/usr/bin/qemu-riscv64-static`）是 **100% 静态链接（Statically Linked）** 的独立 `aarch64` ELF 可执行文件，不依赖容器内任何动态库。
+  * 在 [`docker/Dockerfile`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/Dockerfile#L70-L78) 中，完成 Ubuntu 20.04 交叉编译链与目标库安装后，单独从 Ubuntu 24.04 (`noble`) 源拉取并安装 `qemu-user-static`（`1:8.2.2+ds-0ubuntu1`），并将其同步到 [`docker/bin/qemu-riscv64-static`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/bin/qemu-riscv64-static)。
+
+### 7.2 为什么需要 `qemu-riscv64-wrapper`？（第一性原理拆解跨架构执行的四大底层死穴）
+
+初次看到 [`docker/run-jtreg.sh`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/run-jtreg.sh#L56-L72) 把编译出来的 RISC-V `bin/java` 重命名为 `bin/java.bin`，再把一个 33 行 C 代码编译出的 [`qemu-riscv64-wrapper`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/bin/qemu-riscv64-wrapper.c) 放在 `bin/java` 的位置，直觉上一定会觉得：**“这看起来像个 Hack，为什么不能直接运行 RISC-V 的 `bin/java`？”**
+
+要彻底看懂这个设计，只需顺着 Linux 内核执行跨架构程序的链路，看清**如果什么都不包、直接裸跑 RISC-V `bin/java` 会撞上的 4 个底层死穴**：
+
+---
+
+#### 【死穴 1】Docker Desktop 宿主机内核 `binfmt_misc` 的 `F (fix_binary)` 锁死机制
+* 当你在 Apple Silicon Mac (`arm64` 芯片) 的 Docker 容器里直接执行 `./bin/java`（一个 `riscv64` ELF 二进制）时，宿主机 CPU 并不认识 RISC-V 指令。
+* 它之所以能运行，是因为 Docker Desktop 在启动底层 Linux 虚拟机时，向内核注册了 `/proc/sys/fs/binfmt_misc/riscv64` 规则：
+  ```text
+  enabled
+  interpreter /usr/bin/qemu-riscv64-static
+  flags: POCF
+  magic 7f454c460201010000000000000000000200f300
+  ```
+* **致命陷阱在于 `flags: POCF` 中的 `F`（`fix_binary`）标志**：
+  Linux 内核规定，一旦 `binfmt_misc` 注册时带了 `F` 标志，**内核会在 Docker Desktop 启动的那一刻打开虚拟机内置的旧版 `qemu-riscv64-static` 文件句柄并死死缓存在内核内存里**。
+* 这意味着：哪怕你在容器里用 `apt-get` 把 `/usr/bin/qemu-riscv64-static` 升级到了最新的 `8.2.2`，只要你直接裸跑 `./bin/java` 触发内核默认拦截，内核依然会用它自己缓存的旧版 QEMU 去执行，除非你显式在用户态调用新版的 `/workspace/docker/bin/qemu-riscv64-static`！
+
+---
+
+#### 【死穴 2】内核 `binfmt_misc` 无法传命令行参数，且 Java `ProcessBuilder` 会清空环境变量
+* 内核 `binfmt_misc` 只能机械地把可执行文件路径传给 QEMU，**不支持在内核注册表里配置 `-cpu rv64,zba=true,zbb=true,zbs=true,zicond=true,v=true,vlen=256,vext_spec=v1.0` 等命令行参数**。
+* 也许你会想：“QEMU 不是支持 `QEMU_CPU` 和 `QEMU_LD_PREFIX` 环境变量吗？”
+  在手动跑单条命令时确实可以；但在跑 `jtreg` 全量测试时，**大量测试会通过 Java 的 `ProcessBuilder` / `Runtime.exec()` 派生子进程（子 `java`、`javac`、`jstack`、`jmap`），并且很多测试会调用 `pb.environment().clear()` 清空或构造干净的环境变量表**！
+* 一旦环境变量被清空，子进程就会瞬间丢失 `QEMU_CPU` 和 `QEMU_LD_PREFIX`，导致子 JVM 退回到错误的 CPU 配置或找不到动态库而崩溃。
+
+---
+
+#### 【死穴 3】Ubuntu 版 QEMU 内置默认前缀 `/usr/riscv64-linux-gnu` 引发的 `/bin/sh` 劫持陷阱
+* Ubuntu 官方编译的 `qemu-riscv64-static` 在二进制内部硬编码了默认 `-L` 路径前缀：
+  ```text
+  QEMU_LD_PREFIX = /usr/riscv64-linux-gnu
+  ```
+* 在 QEMU 用户态源码（`util/path.c` 的 `path()` 函数）中有一条拦截规则：**每当被仿真的 RISC-V 程序（如 `java`）通过系统调用访问任何绝对路径 `/foo/bar` 时，QEMU 会先检查 `<L前缀>/foo/bar` 是否存在；只要存在，就强制重定向过去！**
+* 容器中安装了交叉编译工具链 `binutils-riscv64-linux-gnu`，它恰好在容器里创建了 **`/usr/riscv64-linux-gnu/bin`** 目录（里面只有 `ar`、`as`、`ld`、`strip`，**没有 `sh`**）。
+* 结果：如果不显式覆盖 `-L`，当 RISC-V `java` 调用 `Runtime.getRuntime().exec("/bin/sh -c ...")` 时，QEMU 看到 `/usr/riscv64-linux-gnu/bin` 目录存在，就会把 `/bin` 重定向进该目录，直接导致 `/bin/sh` 找不到（报错 `Cannot run program "/bin/sh": error=2, No such file or directory`）！
+* **解法**：我们创建一个极简目录 `/workspace/build/riscv64-sysroot`，里面**只放一个软链接 `lib -> /usr/riscv64-linux-gnu/lib`，绝对不放 `bin` 目录**，并通过 `-L /workspace/build/riscv64-sysroot` 传给 QEMU：
+  1. 当 RISC-V `java` 加载 `/lib/ld-linux-riscv64-lp64d.so.1` 和 `libc.so.6` 时，命中 `riscv64-sysroot/lib`；
+  2. 当 RISC-V `java` 调用 `/bin/sh` 时，因为 `riscv64-sysroot/bin` 不存在，QEMU 自动放行访问容器原生的 `/bin/sh`！
+
+---
+
+#### 【死穴 4】为什么不能用两行 Shell 脚本（`#!/bin/sh`）包一层 `bin/java`？
+* 既然只需要给 `qemu-riscv64-static` 传 `-L` 和 `-cpu` 参数，为什么不把 `bin/java` 写成一个简单的 Shell 脚本，而非要写 33 行 C 代码编译成二进制？
+* **原因在于 Linux 内核对 `#!` 脚本的限制与 OpenJDK 启动器的自定位机制（[`jdk/src/solaris/bin/java_md_solinux.c`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/solaris/bin/java_md_solinux.c)）**：
+  1. Linux 内核的 `#!`（Shebang）机制不支持嵌套脚本作为解释器，且许多底层系统调用/工具会校验 `bin/java` 必须是真实的 ELF 二进制头（`\x7fELF`）；
+  2. OpenJDK 启动器启动时会读取 `/proc/self/exe` 和 `argv[0]` 来反推 JDK 根目录（寻找 `../jre/lib/riscv64/server/libjvm.so`）。如果用 Shell 脚本包装，`/proc/self/exe` 会变成 `/bin/dash`，或者 `argv[0]` 变成 `java.bin`，导致 JDK 报 `Error: could not find libjava.so` 或导致 `jps` / `jtreg` 进程名校验失败。
+
+---
+
+#### 【最终方案】33 行 C 极简原生转发器 [`docker/bin/qemu-riscv64-wrapper.c`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/bin/qemu-riscv64-wrapper.c) 逐行解析
+
+为了同时绕开以上 4 个死穴，我们将原本的 RISC-V 二进制重命名为 `<工具名>.bin`（如 `java.bin`、`javac.bin`、`jstack.bin`），并在原位置放上编译好的宿主机原生 `aarch64` 二进制 `qemu-riscv64-wrapper`：
+
+```
+调用方 (jtreg / bash / Java ProcessBuilder)
+  │
+  │ 执行: /workspace/.../bin/java -version
+  ▼
+[ bin/java ]  (实为 33 行 C 编译的宿主机原生 aarch64 ELF: qemu-riscv64-wrapper)
+  │
+  │ 1. readlink("/proc/self/exe") 拿到自身路径: "/workspace/.../bin/java"
+  │ 2. 末尾拼接 ".bin" 得到真实 RISC-V 二进制路径: "/workspace/.../bin/java.bin"
+  │ 3. execve() 原地替换为容器内新版 QEMU 8.2.2，并固定传入 -L、-cpu 与 -0:
+  ▼
+[ /workspace/docker/bin/qemu-riscv64-static (QEMU 8.2.2) ]
+  │ 参数:
+  │   -L /workspace/build/riscv64-sysroot
+  │   -cpu rv64,zba=true,zbb=true,zbs=true,zicond=true,v=true,vlen=256,vext_spec=v1.0
+  │   -0 /workspace/.../bin/java          <-- 保持客户机看到的 argv[0] 原封不动
+  │   /workspace/.../bin/java.bin         <-- 真正被仿真的 RISC-V 64 ELF
+  │   -version                            <-- 原始业务参数透传
+```
+
+[`docker/bin/qemu-riscv64-wrapper.c`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/bin/qemu-riscv64-wrapper.c) 完整源码（共 33 行）及逐行注释如下：
+
+```c
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+
+int main(int argc, char **argv, char **envp) {
+    char exe[PATH_MAX];
+    // 1. 获取当前被调用的包装器自身绝对路径（例如 ".../j2sdk-image/bin/java"）
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 5);
+    if (len <= 0) return 127;
+    exe[len] = '\0';
+    // 2. 在路径末尾拼上 ".bin"，指向同目录下真正的 RISC-V ELF 二进制（".../bin/java.bin"）
+    memcpy(exe + len, ".bin", 5);
+
+    // 3. 构造传给 qemu-riscv64-static 8.2.2 的参数数组
+    char **new_argv = malloc((argc + 8) * sizeof(char *));
+    if (!new_argv) return 127;
+    int k = 0;
+    const char *cpu_env = getenv("QEMU_CPU");
+    new_argv[k++] = "/workspace/docker/bin/qemu-riscv64-static"; // 显式调用容器内 QEMU 8.2.2（绕开死穴 1）
+    new_argv[k++] = "-L";
+    new_argv[k++] = "/workspace/build/riscv64-sysroot";          // 干净 sysroot，仅含 lib 软链接（绕开死穴 3）
+    new_argv[k++] = "-cpu";
+    // 默认开启 Zba/Zbb/Zbs/Zicond/RVV 1.0，即便子进程清空环境变量也不会丢失（绕开死穴 2）
+    new_argv[k++] = (cpu_env && cpu_env[0]) ? (char *)cpu_env : "rv64,zba=true,zbb=true,zbs=true,zicond=true,v=true,vlen=256,vext_spec=v1.0";
+    if (argc > 0 && argv[0]) {
+        new_argv[k++] = "-0";
+        new_argv[k++] = argv[0];                                 // 保持 argv[0] 为 ".../bin/java"（绕开死穴 4）
+    }
+    new_argv[k++] = exe;                                         // 真正的 RISC-V 目标程序 ".../bin/java.bin"
+    for (int i = 1; i < argc; i++) {
+        new_argv[k++] = argv[i];                                 // 原封不动透传所有命令行参数
+    }
+    new_argv[k] = NULL;
+    // 4. 原地替换进程映像，PID 不变，无额外父子进程开销
+    execve(new_argv[0], new_argv, envp);
+    return 127;
+}
+```
+
+### 7.3 `docker/run-jtreg.sh` 跨架构测试流水线规范
+
+[`docker/run-jtreg.sh`](file:///Users/wujiahua/code/riscv-port-jdk8u/docker/run-jtreg.sh) 封装了工业级跨架构 `jtreg` 执行闭环：
+1. **双 JDK 协同（Dual-JDK Architecture）**：
+   * `-compilejdk:/usr/lib/jvm/java-8-openjdk-arm64`：使用容器原生 `arm64` OpenJDK 8 编译测试类，提速 10 倍以上；
+   * `-testjdk:/workspace/build/<conf>/images/j2sdk-image`：使用被测 RISC-V 64 镜像（通过 `qemu-riscv64-wrapper` 驱动 QEMU 8.2.2）执行测试。
+2. **`-vmoption` 与 `-javaoption` 严格区分**：
+   * `-vmoption:<opt>` 会同时传给原生 `arm64` 的 `COMPILE_JDK` 与被测的 `riscv64` `TEST_JDK`（仅用于 `-Xmx512m` 等通用参数）；
+   * **凡是 RISC-V 架构专属参数（如 `-XX:+UseZicond`、`-XX:+UseRVV`、`-XX:+UseZba`），必须使用 `-javaoption:<opt>`**，避免原生 `arm64` `javac` AgentVM 因不识别 RISC-V 参数而启动失败。
+3. **干净的 Guest Sysroot 隔离**：
+   * `/workspace/build/riscv64-sysroot` 仅包含指向 `/usr/riscv64-linux-gnu/lib` 的符号链接，绝不包含 `/bin` 或 `/usr/bin`，防止 QEMU `-L` 劫持子进程对 `/bin/sh` 等原生工具的调用。
+
 
 

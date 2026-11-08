@@ -1334,6 +1334,9 @@ void PhaseIterGVN::remove_globally_dead_node( Node *dead ) {
       if (cast != NULL && cast->has_range_check()) {
         C->remove_range_check_cast(cast);
       }
+      if (dead->is_Store()) {
+        C->remove_for_post_loop_opts_igvn(dead);
+      }
     }
   } // while (_stack.is_nonempty())
 }
