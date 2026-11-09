@@ -19,7 +19,8 @@
 | **Phase 6** | 三构建级别（`slowdebug`/`fastdebug`/`release`）全量 `jtreg` 测试加固 | **`[x] 100% 已完成`** | `jniFastGetField`、CDS 虚表跳板、`childproc.c` `closeDescriptors` 异步信号安全 | `slowdebug` (792/792) + `fastdebug` (935/935) + `release` (1,099/1,099) 100% 通过 |
 | **Phase 7** | 上游（JDK 19 / Mainline）C2 优化与核心设施 Backport | **`[x] 100% 已完成 (Commit b2f36f20bf)`** | Zba/Zbb/Zbs/Zicond (`riscv_b.ad`)、RVWMO 屏障消除、C2 `opto/` 算子与 EA、UTF-16 `String`/`BigInteger`/`CRC32` 内联 | `release` (1,846/1,846) + `fastdebug` (439/439) 100% 通过 |
 | **Phase 8** | 全栈可观测性（JFR / SA Core Dump）+ QEMU 8.2.2 升级与 C2 Wave 2 深度优化 | **`[x] 100% 已完成`** | 在线诊断工具、JFR 全集、RISC-V 64 SA (`libsaproc.so` + `sa-jdi.jar`)、Trampoline 去重、`Zicond` 无分支、SHA-1/256/512、RVV 1.0 | 诊断 (35/35) + JFR (434/434) + SA Core (6/6) + QEMU 8.2.2 下 `hotspot/test` 全集 (820/820) + `jdk/test` 核心集 (59/59) 100% 通过 |
-| **Phase 9** | C2 现代编译器特性大满贯收官（RVV 1.0 `riscv_v.ad` + JDK 23/25 `MergeStores` + Vector Crypto） | **`[x] 100% 已完成`** | `VectorRegister` (`v0..v31`)、[`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) SuperWord 向量化、JDK 23/25 `MergeStores`（含大端 `ReverseBytes`）、RVV `AES`/`CBC`/`GHASH` 桩 | `fastdebug` & `release` 双构建零报错通过，`TestAESMain` + `TestMergeStores` + 9 项 SuperWord 向量化测试 100% 全绿通过 |
+| **Phase 9** | C2 现代编译器特性大满贯收官（RVV 1.0 `riscv_v.ad` + JDK 23/25 `MergeStores` + Vector Crypto） | **`[x] 100% 已完成 (Commit 51a66d6c83, 3de9df44fd)`** | `VectorRegister` (`v0..v31`)、[`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) SuperWord 向量化、JDK 23/25 `MergeStores`、RVV `AES`/`CBC`/`GHASH`、RVV+`Zvbc` `CRC32`、RVV `String`/`Array` 内联 | `fastdebug` & `release` 双构建零报错通过，`TestAESMain` + `TestMergeStores` + 9 项 SuperWord 向量化测试 + `Phase95Verify` 100% 全绿通过 |
+| **Phase 10** | 现代 C++17 基座升级 + C2 SLP `VTransform` 重构 + G1 JEP 475/522 + AppCDS | **`[~] 推进中（10.1 C++17 升级已完成）`** | 10.1 `-std=gnu++17 -fno-sized-deallocation` 升级（已完成）；10.2 C2 SuperWord `VLoop`/`VPointer`/`VTransform`（`VPlan` 架构）；10.3 G1 JEP 475 & JEP 522；10.4 JDK 8u AppCDS | 保持 `STATIC_CXX=true` 与 `GLIBC_2.27` 最低基线零新增外部依赖，全量回归通过 |
 
 ---
 
@@ -536,21 +537,33 @@
 
 ---
 
-### 【Sprint Card 10.0】架构边界守护（64-bit Object Header 与上游原版 Loom 列入禁区，详见文档 12）
-* **状态**：`[x] 已完成深度可行性论证与边界锁定`
-* **结论**：详见 [`docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md)。64-bit MarkWord 紧凑对象头（Project Lilliput, JEP 450/519）与上游原版 `stackChunkOop` Loom 因破坏 JDK 8 偏向锁/栈锁/`Unsafe` 偏移契约及 GC 栈扫描模型，明确列为 Tier C 禁区。
+## 九点五、【Phase 10】现代 C++17 基座升级、C2 `VTransform` 向量化、G1 JEP 475/522 与 AppCDS 路线图
+
+* **阶段定位**：在严守 JDK 1.8 外部兼容性与 `GLIBC_2.27` 最低运行库基线的前提下，升级 C++17 编译标准并推进四大高阶演进任务
+* **阶段Checklist**：
+  - [x] **【Sprint Card 10.1】升级 C++17 编译标准基座（`-std=gnu++17 -fno-sized-deallocation`）**：
+    - 修改 [`common/autoconf/flags.m4`](file:///Users/wujiahua/code/riscv-port-jdk8u/common/autoconf/flags.m4)、[`common/autoconf/generated-configure.sh`](file:///Users/wujiahua/code/riscv-port-jdk8u/common/autoconf/generated-configure.sh) 及三套 `spec.gmk`，将 `-std=gnu++98` 升级为 `-std=gnu++17 -fno-sized-deallocation -Wno-literal-suffix -Wno-narrowing -Wno-register`；
+    - 修复 [`cpCache.hpp:195`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/oops/cpCache.hpp#L195) 与 [`dependencies.hpp:173`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/code/dependencies.hpp#L173) 负数左移枚举常量表达式错误、[`compiledIC.cpp:225`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/code/compiledIC.cpp#L225) `address == false` 比较错误、以及 [`unsafe.cpp:988`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/prims/unsafe.cpp#L988) `DAC_Args` 宏字符串字面量拼接错误；
+    - `release` 与 `fastdebug` 全量清空重编译 0 错误通过，实测确认 `STATIC_CXX=true`（零 `libstdc++.so` / `libgcc_s.so` 动态依赖）与 `GLIBC_2.27` 符号基线 100% 保持不变。
+  - [ ] **【Sprint Card 10.2】C2 SuperWord 借鉴 LLVM `VPlan` 的现代重构（`VLoop` / `VPointer` / `VTransform`）**：
+    - 引入 JDK 22~26 Emanuel Peter 主导的 `VLoopAnalyzer`、`VPointer`、`VTransformGraph` 与向量化 Cost Model，取代旧版原位修改 Ideal Graph 的 SLP 实现，直接驱动 [`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) 后端。
+  - [ ] **【Sprint Card 10.3】G1 GC JEP 475（写屏障延迟展开）与 JEP 522（双卡表消除写屏障同步）**：
+    - 第一步（JEP 475）：在 `MemNode` 引入轻量级 `_barrier_data` 标记，将 G1 SATB 前置屏障与 Card Table 后置屏障推迟到 [`Matcher`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/matcher.cpp) 与 [`riscv.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv.ad) 阶段展开，消除 C2 中端 IR 膨胀；
+    - 第二步（JEP 522）：将卡表基址改为 `JavaThread` (`xthread`) 线程局部偏移寻址，基于 [`G1SATBCardTableLoggingModRefBS`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1SATBCardTableModRefBS.hpp) 实现双卡表切换，彻底拔掉 Mutator 引用写入热路径上的 `MemBarVolatile` (`fence rw, rw`) 与 `DirtyCardQueue` 同步开销。
+  - [ ] **【Sprint Card 10.4】JDK 8u AppCDS（Application Class-Data Sharing，应用类数据共享）**：
+    - 在 Phase 6 已打通 RISC-V 64 基础系统类 CDS（`-Xshare:dump` / `-Xshare:on`）的基础上，扩展支持应用类加载器（`URLClassPath` / `AppClassLoader`）的 Class 元数据归档与共享映射（对标 JEP 310 / JEP 350 动态归档），大幅缩短大型 Java 应用在 RISC-V 上的冷启动时间与多进程内存占用。
+  - [x] **【Sprint Card 10.0】架构边界守护（64-bit Object Header 与上游原版 Loom 列入禁区，详见文档 12）**：
+    - 详见 [`docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md)。64-bit MarkWord 紧凑对象头（Project Lilliput, JEP 450/519）与上游原版 `stackChunkOop` Loom 因破坏 JDK 8 偏向锁/栈锁/`Unsafe` 偏移契约及 GC 栈扫描模型，明确列为 Tier C 禁区。
 
 ---
 
 ## 十、OpenJDK 8u RISC-V 移植编码规范与工程原则（Coding Standards & Engineering Rules）
 
-### 1. 语言标准与编译器兼容性（C++98 / gnu++98）
-* **严格遵循 GNU++98 基线**：OpenJDK 8u 的 HotSpot 统一采用 GCC `-std=gnu++98` 编译，**严禁使用任何 C++11 及更高版本语法特性**：
-  - 严禁使用 `auto` 自动类型推导；
-  - 严禁使用 `nullptr`（必须使用 `NULL`）；
-  - 严禁使用 `constexpr`（必须使用 `const static` 或枚举）；
-  - 严禁使用 基于范围的 for 循环（`for (auto x : vec)`）；
-  - 严禁在类声明内直接初始化非静态/非常量成员变量。
+### 1. 语言标准与编译器兼容性（C++17 / gnu++17 + 零外部运行库泄漏）
+* **采用 GNU++17 基线（`-std=gnu++17 -fno-sized-deallocation`）**：
+  - 允许在 HotSpot 中使用 C++14/17 核心编译期语言特性（如 `auto`、Lambda 表达式、范围 `for`、`constexpr`、`nullptr`、`static_assert`、强类型枚举 `enum class`），以便直接移植 JDK 21~26 的现代 C2 与 GC 算法；
+  - **强制开启 `-fno-sized-deallocation`**：防止 C++14/17 默认生成的双参数 `operator delete(void*, size_t)` 绕过 HotSpot [`CHeapObj`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/memory/allocation.hpp#L178) / NMT 内存头管理；
+  - **严禁引入 C++14/17 STL 标准库运行期依赖**：禁止使用 `<filesystem>`、`std::thread`、`std::iostream` 等会拉取高版本 `GLIBCXX_*` 符号的 STL 组件，确保 `STATIC_CXX=true` 下 `libjvm.so` 保持零 `libstdc++.so` 动态依赖与 `GLIBC_2.27` 最低符号基线。
 * **跨编译器兼容**：代码需同时满足 GCC 与 Clang 的语法检查要求，杜绝非标准扩展。
 
 ### 2. 命名体系与符号定义（Naming Conventions）
