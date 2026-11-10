@@ -3504,7 +3504,7 @@ void MacroAssembler::vector_update_crc32(Register crc, Register buf, Register le
   add(tableN16, table3, 1 * single_table_size * sizeof(juint), tmp1);
   mv(tmp5, 0xff);
 
-  if (MaxVectorSize == 16) {
+  if (MaxVectorSize <= 16) {
     vsetivli(zr, N, Assembler::e32, Assembler::m4, Assembler::mu, Assembler::tu);
   } else if (MaxVectorSize == 32) {
     vsetivli(zr, N, Assembler::e32, Assembler::m2, Assembler::mu, Assembler::tu);
@@ -3634,7 +3634,7 @@ void MacroAssembler::crc32_vclmul_fold_16_bytes_vectorsize_16_3(VectorRegister v
 void MacroAssembler::kernel_crc32_vclmul_fold_vectorsize_16(Register crc, Register buf, Register len,
                                               Register vclmul_table, Register tmp1, Register tmp2) {
   assert_different_registers(crc, buf, len, vclmul_table, tmp1, tmp2, t1);
-  assert(MaxVectorSize == 16, "sanity");
+  assert(MaxVectorSize <= 16, "sanity");
 
   const int TABLE_STEP = 16;
   const int STEP = 16;
@@ -3877,7 +3877,7 @@ void MacroAssembler::kernel_crc32_vclmul_fold(Register crc, Register buf, Regist
   add(vclmul_table, vclmul_table, table_num * single_table_size * sizeof(juint), tmp1);
   li(table0, (intptr_t)StubRoutines::crc_table_addr());
 
-  if (MaxVectorSize == 16) {
+  if (MaxVectorSize <= 16) {
     kernel_crc32_vclmul_fold_vectorsize_16(crc, buf, len, vclmul_table, tmp1, tmp2);
   } else {
     kernel_crc32_vclmul_fold_vectorsize_32(crc, buf, len, vclmul_table, tmp1, tmp2);

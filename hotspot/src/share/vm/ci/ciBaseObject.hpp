@@ -62,7 +62,7 @@ protected:
 protected:
   ciBaseObject(): _ident(0) {}
 
-  virtual const char* type_string() { return "ciBaseObject"; }
+  virtual const char* type_string();
 
   void set_ident(uint id);
 

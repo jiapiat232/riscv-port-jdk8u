@@ -41,6 +41,8 @@ void ciMetadata::print(outputStream* st) {
   st->print(" ident=%d address=" INTPTR_FORMAT ">", ident(), p2i((address)this));
 }
 
+void ciMetadata::print_impl(outputStream* st) {}
+
 
 // ------------------------------------------------------------------
 // ciMetadata::print_oop

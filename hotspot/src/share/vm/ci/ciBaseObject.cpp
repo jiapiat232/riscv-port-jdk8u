@@ -47,3 +47,7 @@ uint ciBaseObject::ident() {
   assert(id != 0, "must be initialized");
   return id;
 }
+
+const char* ciBaseObject::type_string() {
+  return "ciBaseObject";
+}

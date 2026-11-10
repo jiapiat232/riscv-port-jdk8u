@@ -111,7 +111,7 @@ class ciMetadata: public ciBaseObject {
   int hash() { return ident() * 31; } // ???
 
   void print(outputStream* st);
-  virtual void print_impl(outputStream* st) {}
+  virtual void print_impl(outputStream* st);
   virtual const char* type_string() { return "ciMetadata"; }
 
   void print()  { print(tty); }
