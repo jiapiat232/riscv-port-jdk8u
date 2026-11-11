@@ -70,13 +70,16 @@ int VectorNode::opcode(int sopc, BasicType bt) {
     return Op_SubVD;
   case Op_MulI:
     switch (bt) {
-    case T_BOOLEAN:
-    case T_BYTE:   return 0;   // Unimplemented
+    case T_BOOLEAN:return 0;
+    case T_BYTE:   return Op_MulVB;
     case T_CHAR:
     case T_SHORT:  return Op_MulVS;
     case T_INT:    return Op_MulVI;
+    default:       ShouldNotReachHere(); return 0;
     }
-    ShouldNotReachHere();
+  case Op_MulL:
+    assert(bt == T_LONG, "must be");
+    return Op_MulVL;
   case Op_MulF:
     assert(bt == T_FLOAT, "must be");
     return Op_MulVF;
@@ -167,13 +170,13 @@ bool VectorNode::implemented(int opc, uint vlen, BasicType bt) {
       (vlen > 1) && is_power_of_2(vlen) &&
       Matcher::vector_size_supported(bt, vlen)) {
     int vopc = VectorNode::opcode(opc, bt);
-    return vopc > 0 && Matcher::match_rule_supported(vopc);
+    return vopc > 0 && Matcher::match_rule_supported_auto_vectorization(vopc, vlen, bt);
   }
   return false;
 }
 
-bool VectorNode::is_shift(Node* n) {
-  switch (n->Opcode()) {
+bool VectorNode::is_shift_opcode(int opc) {
+  switch (opc) {
   case Op_LShiftI:
   case Op_LShiftL:
   case Op_RShiftI:
@@ -181,8 +184,93 @@ bool VectorNode::is_shift(Node* n) {
   case Op_URShiftI:
   case Op_URShiftL:
     return true;
+  default:
+    return false;
   }
-  return false;
+}
+
+bool VectorNode::is_shift(const Node* n) {
+  return is_shift_opcode(n->Opcode());
+}
+
+bool VectorNode::can_transform_shift_op(Node* n, BasicType bt) {
+  assert(is_shift(n), "must be");
+  if (!is_subword_type(bt)) {
+    return true;
+  }
+  Node* in2 = n->in(2);
+  if (!in2->is_Con()) {
+    return false;
+  }
+  jint cnt = in2->get_int() & 0x1f; // shift count mask for int
+  int max_cnt = type2aelembytes(bt) * BitsPerByte;
+  return cnt < max_cnt;
+}
+
+bool VectorNode::is_convert_opcode(int opc) {
+  switch (opc) {
+  case Op_ConvI2L:
+  case Op_ConvI2D:
+  case Op_ConvL2F:
+  case Op_ConvF2D:
+  case Op_ConvD2L:
+  case Op_ConvD2I:
+  case Op_ConvF2L:
+  case Op_ConvI2F:
+  case Op_ConvL2I:
+  case Op_ConvL2D:
+  case Op_ConvF2I:
+  case Op_ConvD2F:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool VectorNode::is_minmax_opcode(int opc) {
+  return opc == Op_MinI || opc == Op_MaxI;
+}
+
+bool VectorNode::is_populate_index_supported(BasicType bt) {
+  if (!(is_subword_type(bt) || bt == T_INT || bt == T_LONG) || !Matcher::match_rule_supported(Op_PopulateIndex)) {
+    return false;
+  }
+  int vlen = Matcher::max_vector_size(bt);
+  return Matcher::match_rule_supported_vector(Op_PopulateIndex, vlen, bt);
+}
+
+int VectorNode::shift_count_opcode(int opc) {
+  switch (opc) {
+  case Op_LShiftI:
+  case Op_LShiftL:
+    return Op_LShiftCntV;
+  case Op_RShiftI:
+  case Op_RShiftL:
+  case Op_URShiftI:
+  case Op_URShiftL:
+    return Op_RShiftCntV;
+  default:
+    fatal(err_msg_res("Node '%s' is not a shift node", NodeClassNames[opc]));
+    return 0;
+  }
+}
+
+VectorNode* VectorNode::shift_count(int opc, Node* cnt, uint vlen, BasicType bt) {
+  Compile* C = Compile::current();
+  const TypeVect* vt = TypeVect::make(bt, vlen);
+  switch (opc) {
+  case Op_LShiftI:
+  case Op_LShiftL:
+    return new (C) LShiftCntVNode(cnt, vt);
+  case Op_RShiftI:
+  case Op_RShiftL:
+  case Op_URShiftI:
+  case Op_URShiftL:
+    return new (C) RShiftCntVNode(cnt, vt);
+  default:
+    fatal(err_msg_res("Missed vector creation for '%s'", NodeClassNames[opc]));
+    return NULL;
+  }
 }
 
 // Check if input is loop invariant vector.
@@ -244,12 +332,9 @@ void VectorNode::vector_operands(Node* n, uint* start, uint* end) {
   }
 }
 
-// Return the vector version of a scalar operation node.
-VectorNode* VectorNode::make(Compile* C, int opc, Node* n1, Node* n2, uint vlen, BasicType bt) {
-  const TypeVect* vt = TypeVect::make(bt, vlen);
-  int vopc = VectorNode::opcode(opc, bt);
+VectorNode* VectorNode::make(Compile* C, int vopc, Node* n1, Node* n2, const TypeVect* vt, bool is_mask, bool is_var_shift) {
   // This method should not be called for unimplemented vectors.
-  guarantee(vopc > 0, err_msg_res("Vector for '%s' is not implemented", NodeClassNames[opc]));
+  guarantee(vopc > 0, err_msg_res("vopc '%d' is not implemented", vopc));
 
   switch (vopc) {
   case Op_AddVB: return new (C) AddVBNode(n1, n2, vt);
@@ -266,8 +351,10 @@ VectorNode* VectorNode::make(Compile* C, int opc, Node* n1, Node* n2, uint vlen,
   case Op_SubVF: return new (C) SubVFNode(n1, n2, vt);
   case Op_SubVD: return new (C) SubVDNode(n1, n2, vt);
 
+  case Op_MulVB: return new (C) MulVBNode(n1, n2, vt);
   case Op_MulVS: return new (C) MulVSNode(n1, n2, vt);
   case Op_MulVI: return new (C) MulVINode(n1, n2, vt);
+  case Op_MulVL: return new (C) MulVLNode(n1, n2, vt);
   case Op_MulVF: return new (C) MulVFNode(n1, n2, vt);
   case Op_MulVD: return new (C) MulVDNode(n1, n2, vt);
 
@@ -295,10 +382,42 @@ VectorNode* VectorNode::make(Compile* C, int opc, Node* n1, Node* n2, uint vlen,
   }
   fatal(err_msg_res("Missed vector creation for '%s'", NodeClassNames[vopc]));
   return NULL;
+}
 
+// Return the vector version of a scalar operation node.
+VectorNode* VectorNode::make(Compile* C, int opc, Node* n1, Node* n2, uint vlen, BasicType bt, bool is_var_shift) {
+  const TypeVect* vt = TypeVect::make(bt, vlen);
+  int vopc = VectorNode::opcode(opc, bt);
+  // This method should not be called for unimplemented vectors.
+  guarantee(vopc > 0, err_msg_res("Vector for '%s' is not implemented", NodeClassNames[opc]));
+  return make(C, vopc, n1, n2, vt, false, is_var_shift);
 }
 
 // Scalar promotion
+VectorNode* VectorNode::scalar2vector(Compile* C, Node* s, uint vlen, BasicType bt, int max_vlen) {
+  const TypeVect* vt = TypeVect::make(bt, vlen);
+  switch (bt) {
+  case T_BOOLEAN:
+  case T_BYTE:
+    return new (C) ReplicateBNode(s, vt);
+  case T_CHAR:
+  case T_SHORT:
+    return new (C) ReplicateSNode(s, vt);
+  case T_INT:
+    return new (C) ReplicateINode(s, vt);
+  case T_LONG:
+    return new (C) ReplicateLNode(s, vt);
+  case T_FLOAT:
+    return new (C) ReplicateFNode(s, vt);
+  case T_DOUBLE:
+    return new (C) ReplicateDNode(s, vt);
+  default:
+    break;
+  }
+  fatal(err_msg_res("Type '%s' is not supported for vectors", type2name(bt)));
+  return NULL;
+}
+
 VectorNode* VectorNode::scalar2vector(Compile* C, Node* s, uint vlen, const Type* opd_t) {
   BasicType bt = opd_t->array_element_basic_type();
   const TypeVect* vt = opd_t->singleton() ? TypeVect::make(opd_t, vlen)
@@ -318,13 +437,15 @@ VectorNode* VectorNode::scalar2vector(Compile* C, Node* s, uint vlen, const Type
     return new (C) ReplicateFNode(s, vt);
   case T_DOUBLE:
     return new (C) ReplicateDNode(s, vt);
+  default:
+    break;
   }
   fatal(err_msg_res("Type '%s' is not supported for vectors", type2name(bt)));
   return NULL;
 }
 
 VectorNode* VectorNode::shift_count(Compile* C, Node* shift, Node* cnt, uint vlen, BasicType bt) {
-  assert(VectorNode::is_shift(shift) && !cnt->is_Con(), "only variable shift count");
+  assert(VectorNode::is_shift(shift), "sanity");
   // Match shift count type with shift vector type.
   const TypeVect* vt = TypeVect::make(bt, vlen);
   switch (shift->Opcode()) {
@@ -441,4 +562,150 @@ Node* ExtractNode::make(Compile* C, Node* v, uint position, BasicType bt) {
   fatal(err_msg_res("Type '%s' is not supported for vectors", type2name(bt)));
   return NULL;
 }
+
+int ReductionNode::opcode(int opc, BasicType bt) {
+  int vopc = opc;
+  switch (opc) {
+  case Op_AddI:
+    assert(bt == T_INT, "must be");
+    vopc = Op_AddReductionVI;
+    break;
+  case Op_AddL:
+    assert(bt == T_LONG, "must be");
+    vopc = Op_AddReductionVL;
+    break;
+  case Op_AddF:
+    assert(bt == T_FLOAT, "must be");
+    vopc = Op_AddReductionVF;
+    break;
+  case Op_AddD:
+    assert(bt == T_DOUBLE, "must be");
+    vopc = Op_AddReductionVD;
+    break;
+  case Op_MulI:
+    assert(bt == T_INT, "must be");
+    vopc = Op_MulReductionVI;
+    break;
+  case Op_MulL:
+    assert(bt == T_LONG, "must be");
+    vopc = Op_MulReductionVL;
+    break;
+  case Op_MulF:
+    assert(bt == T_FLOAT, "must be");
+    vopc = Op_MulReductionVF;
+    break;
+  case Op_MulD:
+    assert(bt == T_DOUBLE, "must be");
+    vopc = Op_MulReductionVD;
+    break;
+  case Op_MinI:
+    assert(bt == T_INT, "must be");
+    vopc = Op_MinReductionV;
+    break;
+  case Op_MaxI:
+    assert(bt == T_INT, "must be");
+    vopc = Op_MaxReductionV;
+    break;
+  case Op_AndI:
+  case Op_AndL:
+    assert(bt == T_INT || bt == T_LONG, "must be");
+    vopc = Op_AndReductionV;
+    break;
+  case Op_OrI:
+  case Op_OrL:
+    assert(bt == T_INT || bt == T_LONG, "must be");
+    vopc = Op_OrReductionV;
+    break;
+  case Op_XorI:
+  case Op_XorL:
+    assert(bt == T_INT || bt == T_LONG, "must be");
+    vopc = Op_XorReductionV;
+    break;
+  default:
+    break;
+  }
+  return vopc;
+}
+
+// Return the appropriate reduction node.
+ReductionNode* ReductionNode::make(Compile* C, int opc, Node* ctrl, Node* n1, Node* n2, BasicType bt) {
+  int vopc = opcode(opc, bt);
+
+  // This method should not be called for unimplemented vectors.
+  guarantee(vopc != opc, err_msg_res("Vector for '%s' is not implemented", NodeClassNames[opc]));
+
+  switch (vopc) {
+  case Op_AddReductionVI: return new (C) AddReductionVINode(ctrl, n1, n2);
+  case Op_AddReductionVL: return new (C) AddReductionVLNode(ctrl, n1, n2);
+  case Op_AddReductionVF: return new (C) AddReductionVFNode(ctrl, n1, n2);
+  case Op_AddReductionVD: return new (C) AddReductionVDNode(ctrl, n1, n2);
+  case Op_MulReductionVI: return new (C) MulReductionVINode(ctrl, n1, n2);
+  case Op_MulReductionVL: return new (C) MulReductionVLNode(ctrl, n1, n2);
+  case Op_MulReductionVF: return new (C) MulReductionVFNode(ctrl, n1, n2);
+  case Op_MulReductionVD: return new (C) MulReductionVDNode(ctrl, n1, n2);
+  case Op_MinReductionV:  return new (C) MinReductionVNode(ctrl, n1, n2);
+  case Op_MaxReductionV:  return new (C) MaxReductionVNode(ctrl, n1, n2);
+  case Op_AndReductionV:  return new (C) AndReductionVNode(ctrl, n1, n2);
+  case Op_OrReductionV:   return new (C) OrReductionVNode(ctrl, n1, n2);
+  case Op_XorReductionV:  return new (C) XorReductionVNode(ctrl, n1, n2);
+  default:
+    break;
+  }
+  fatal(err_msg_res("Missed vector creation for '%s'", NodeClassNames[vopc]));
+  return NULL;
+}
+
+bool ReductionNode::implemented(int opc, uint vlen, BasicType bt) {
+  if (is_java_primitive(bt) &&
+      (vlen > 1) && is_power_of_2(vlen) &&
+      Matcher::vector_size_supported(bt, vlen)) {
+    int vopc = ReductionNode::opcode(opc, bt);
+    return vopc != opc && Matcher::match_rule_supported_auto_vectorization(vopc, vlen, bt);
+  }
+  return false;
+}
+
+Node* ReductionNode::make_identity_con_scalar(PhaseIterGVN& igvn, int opc, BasicType bt) {
+  int vopc = opcode(opc, bt);
+  guarantee(vopc != opc, err_msg_res("Vector for '%s' is not implemented", NodeClassNames[opc]));
+
+  switch (vopc) {
+  case Op_AddReductionVI:
+  case Op_OrReductionV:
+  case Op_XorReductionV:
+    if (bt == T_LONG) {
+      return igvn.longcon(0L);
+    }
+    return igvn.intcon(0);
+  case Op_AddReductionVL:
+    return igvn.longcon(0L);
+  case Op_AddReductionVF:
+    return igvn.makecon(TypeF::ZERO);
+  case Op_AddReductionVD:
+    return igvn.makecon(TypeD::ZERO);
+  case Op_MulReductionVI:
+    return igvn.intcon(1);
+  case Op_MulReductionVL:
+    return igvn.longcon(1L);
+  case Op_MulReductionVF:
+    return igvn.makecon(TypeF::ONE);
+  case Op_MulReductionVD:
+    return igvn.makecon(TypeD::ONE);
+  case Op_MinReductionV:
+    assert(bt == T_INT, "must be");
+    return igvn.intcon(max_jint);
+  case Op_MaxReductionV:
+    assert(bt == T_INT, "must be");
+    return igvn.intcon(min_jint);
+  case Op_AndReductionV:
+    if (bt == T_LONG) {
+      return igvn.longcon(-1L);
+    }
+    return igvn.intcon(-1);
+  default:
+    fatal(err_msg_res("Missed vector creation for '%s'", NodeClassNames[vopc]));
+    return NULL;
+  }
+}
+
 

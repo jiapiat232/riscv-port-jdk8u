@@ -117,6 +117,7 @@ public:
 
   // What is the type of the value in memory?  (T_VOID mean "unspecified".)
   virtual BasicType memory_type() const = 0;
+  BasicType value_basic_type() const { return memory_type(); }
   virtual int memory_size() const {
 #ifdef ASSERT
     return type2aelembytes(memory_type(), true);

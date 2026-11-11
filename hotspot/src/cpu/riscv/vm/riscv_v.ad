@@ -831,6 +831,116 @@ instruct vmls4I(vecX dst_src1, vecX src2, vecX src3)
   ins_pipe(pipe_class_default);
 %}
 
+// ------------------------------ Vector Mul ------------------------------
+
+instruct vmul8B(vecD dst, vecD src1, vecD src2)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst (MulVB src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul16B(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst (MulVB src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla8B(vecD dst_src1, vecD src2, vecD src3)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst_src1 (AddVB dst_src1 (MulVB src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla16B(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst_src1 (AddVB dst_src1 (MulVB src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls8B(vecD dst_src1, vecD src2, vecD src3)
+%{
+  predicate(n->as_Vector()->length() == 8);
+  match(Set dst_src1 (SubVB dst_src1 (MulVB src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (8B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls16B(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 16);
+  match(Set dst_src1 (SubVB dst_src1 (MulVB src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (16B)" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmul2L(vecX dst, vecX src1, vecX src2)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst (MulVL src1 src2));
+  format %{ "vmul.vv $dst, $src1, $src2\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmul_vv(as_VectorRegister($dst$$reg), as_VectorRegister($src1$$reg), as_VectorRegister($src2$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmla2L(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst_src1 (AddVL dst_src1 (MulVL src2 src3)));
+  format %{ "vmacc.vv $dst_src1, $src2, $src3\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmacc_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vmls2L(vecX dst_src1, vecX src2, vecX src3)
+%{
+  predicate(n->as_Vector()->length() == 2);
+  match(Set dst_src1 (SubVL dst_src1 (MulVL src2 src3)));
+  format %{ "vnmsac.vv $dst_src1, $src2, $src3\t# vector (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vnmsac_vv(as_VectorRegister($dst_src1$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($src3$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
 instruct vmul2F(vecD dst, vecD src1, vecD src2)
 %{
   predicate(n->as_Vector()->length() == 2);
@@ -1873,4 +1983,354 @@ instruct vclearArray_reg_reg(iRegL_R29 cnt, iRegP_R28 base, Universe dummy,
   %}
 
   ins_pipe(pipe_class_memory);
+%}
+
+// ------------------------------ PopulateIndex ------------------------------
+
+instruct vpopulateIndex8B(vecD dst, iRegIorL2I src1, iRegIorL2I src2, vecD tmp)
+%{
+  predicate(n->as_Vector()->length() == 8 && n->bottom_type()->is_vect()->element_basic_type() == T_BYTE);
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex8B $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e8, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vpopulateIndex16B(vecX dst, iRegIorL2I src1, iRegIorL2I src2, vecX tmp)
+%{
+  predicate(n->as_Vector()->length() == 16 && n->bottom_type()->is_vect()->element_basic_type() == T_BYTE);
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex16B $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 16, Assembler::e8, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vpopulateIndex4S(vecD dst, iRegIorL2I src1, iRegIorL2I src2, vecD tmp)
+%{
+  predicate(n->as_Vector()->length() == 4 &&
+            (n->bottom_type()->is_vect()->element_basic_type() == T_SHORT ||
+             n->bottom_type()->is_vect()->element_basic_type() == T_CHAR));
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex4S $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e16, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vpopulateIndex8S(vecX dst, iRegIorL2I src1, iRegIorL2I src2, vecX tmp)
+%{
+  predicate(n->as_Vector()->length() == 8 &&
+            (n->bottom_type()->is_vect()->element_basic_type() == T_SHORT ||
+             n->bottom_type()->is_vect()->element_basic_type() == T_CHAR));
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex8S $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 8, Assembler::e16, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vpopulateIndex2I(vecD dst, iRegIorL2I src1, iRegIorL2I src2, vecD tmp)
+%{
+  predicate(n->as_Vector()->length() == 2 && n->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex2I $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vpopulateIndex4I(vecX dst, iRegIorL2I src1, iRegIorL2I src2, vecX tmp)
+%{
+  predicate(n->as_Vector()->length() == 4 && n->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex4I $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vpopulateIndex2L(vecX dst, iRegIorL2I src1, iRegIorL2I src2, vecX tmp)
+%{
+  predicate(n->as_Vector()->length() == 2 && n->bottom_type()->is_vect()->element_basic_type() == T_LONG);
+  match(Set dst (PopulateIndex src1 src2));
+  effect(TEMP dst, TEMP tmp);
+  format %{ "vpopulateindex2L $dst, $src1, $src2\t# KILL $tmp" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmv_v_x(as_VectorRegister($dst$$reg), $src1$$Register);
+    __ vid_v(as_VectorRegister($tmp$$reg));
+    __ vmacc_vx(as_VectorRegister($dst$$reg), $src2$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+// ------------------------------ Vector Reductions ------------------------------
+
+instruct vredsum2I(iRegINoSp dst, iRegIorL2I src1, vecD src2, vecD tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (AddReductionVI src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredsum.vs $dst, $src1, $src2\t# KILL $tmp (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredsum_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredsum4I(iRegINoSp dst, iRegIorL2I src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 4 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (AddReductionVI src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredsum.vs $dst, $src1, $src2\t# KILL $tmp (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredsum_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredsum2L(iRegLNoSp dst, iRegL src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_LONG);
+  match(Set dst (AddReductionVL src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredsum.vs $dst, $src1, $src2\t# KILL $tmp (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredsum_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredsum2F(fRegF dst, fRegF src1, vecD src2, vecD tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2);
+  match(Set dst (AddReductionVF src1 src2));
+  effect(TEMP tmp);
+  format %{ "vfredosum.vs $dst, $src1, $src2\t# KILL $tmp (2F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vfmv_s_f(as_VectorRegister($tmp$$reg), $src1$$FloatRegister);
+    __ vfredosum_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vfmv_f_s($dst$$FloatRegister, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredsum4F(fRegF dst, fRegF src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 4);
+  match(Set dst (AddReductionVF src1 src2));
+  effect(TEMP tmp);
+  format %{ "vfredosum.vs $dst, $src1, $src2\t# KILL $tmp (4F)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vfmv_s_f(as_VectorRegister($tmp$$reg), $src1$$FloatRegister);
+    __ vfredosum_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vfmv_f_s($dst$$FloatRegister, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredsum2D(fRegD dst, fRegD src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2);
+  match(Set dst (AddReductionVD src1 src2));
+  effect(TEMP tmp);
+  format %{ "vfredosum.vs $dst, $src1, $src2\t# KILL $tmp (2D)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vfmv_s_f(as_VectorRegister($tmp$$reg), $src1$$FloatRegister);
+    __ vfredosum_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vfmv_f_s($dst$$FloatRegister, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredand2I(iRegINoSp dst, iRegIorL2I src1, vecD src2, vecD tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (AndReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredand.vs $dst, $src1, $src2\t# KILL $tmp (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredand_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredand4I(iRegINoSp dst, iRegIorL2I src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 4 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (AndReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredand.vs $dst, $src1, $src2\t# KILL $tmp (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredand_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredand2L(iRegLNoSp dst, iRegL src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_LONG);
+  match(Set dst (AndReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredand.vs $dst, $src1, $src2\t# KILL $tmp (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredand_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredor2I(iRegINoSp dst, iRegIorL2I src1, vecD src2, vecD tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (OrReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredor.vs $dst, $src1, $src2\t# KILL $tmp (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredor_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredor4I(iRegINoSp dst, iRegIorL2I src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 4 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (OrReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredor.vs $dst, $src1, $src2\t# KILL $tmp (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredor_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredor2L(iRegLNoSp dst, iRegL src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_LONG);
+  match(Set dst (OrReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredor.vs $dst, $src1, $src2\t# KILL $tmp (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredor_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredxor2I(iRegINoSp dst, iRegIorL2I src1, vecD src2, vecD tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (XorReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredxor.vs $dst, $src1, $src2\t# KILL $tmp (2I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredxor_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredxor4I(iRegINoSp dst, iRegIorL2I src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 4 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_INT);
+  match(Set dst (XorReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredxor.vs $dst, $src1, $src2\t# KILL $tmp (4I)" %}
+  ins_encode %{
+    __ vsetivli(t0, 4, Assembler::e32, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredxor_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
+%}
+
+instruct vredxor2L(iRegLNoSp dst, iRegL src1, vecX src2, vecX tmp)
+%{
+  predicate(n->in(2)->bottom_type()->is_vect()->length() == 2 &&
+            n->in(2)->bottom_type()->is_vect()->element_basic_type() == T_LONG);
+  match(Set dst (XorReductionV src1 src2));
+  effect(TEMP tmp);
+  format %{ "vredxor.vs $dst, $src1, $src2\t# KILL $tmp (2L)" %}
+  ins_encode %{
+    __ vsetivli(t0, 2, Assembler::e64, Assembler::m1);
+    __ vmv_s_x(as_VectorRegister($tmp$$reg), $src1$$Register);
+    __ vredxor_vs(as_VectorRegister($tmp$$reg), as_VectorRegister($src2$$reg), as_VectorRegister($tmp$$reg));
+    __ vmv_x_s($dst$$Register, as_VectorRegister($tmp$$reg));
+  %}
+  ins_pipe(pipe_class_default);
 %}

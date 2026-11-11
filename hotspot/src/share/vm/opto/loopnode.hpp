@@ -55,14 +55,19 @@ class LoopNode : public RegionNode {
   // the semantics so it does not appear in the hash & cmp functions.
   virtual uint size_of() const { return sizeof(*this); }
 protected:
-  short _loop_flags;
+  uint _loop_flags;
   // Names for flag bitfields
   enum { Normal=0, Pre=1, Main=2, Post=3, PreMainPostFlagsMask=3,
          MainHasNoPreLoop=4,
          HasExactTripCount=8,
          InnerLoop=16,
          PartialPeelLoop=32,
-         PartialPeelFailed=64 };
+         PartialPeelFailed=64,
+         VectorizedLoop=128,
+         UnrollOnly=256,
+         SubwordLoop=512,
+         PassedSlp=1024,
+         WasSlp=2048 };
   char _unswitch_count;
   enum { _unswitch_max=3 };
 
@@ -72,6 +77,17 @@ public:
 
   int is_inner_loop() const { return _loop_flags & InnerLoop; }
   void set_inner_loop() { _loop_flags |= InnerLoop; }
+
+  int is_vectorized_loop() const { return _loop_flags & VectorizedLoop; }
+  int do_unroll_only() const { return _loop_flags & UnrollOnly; }
+  int is_subword_loop() const { return _loop_flags & SubwordLoop; }
+  void mark_loop_vectorized() { _loop_flags |= VectorizedLoop; }
+  void mark_do_unroll_only() { _loop_flags |= UnrollOnly; }
+  void mark_subword_loop() { _loop_flags |= SubwordLoop; }
+  void mark_passed_slp() { _loop_flags |= PassedSlp; }
+  void mark_was_slp() { _loop_flags |= WasSlp; }
+  bool has_passed_slp() const { return (_loop_flags & PassedSlp) != 0; }
+  bool was_slp() const { return (_loop_flags & WasSlp) != 0; }
 
   int is_partial_peel_loop() const { return _loop_flags & PartialPeelLoop; }
   void set_partial_peel_loop() { _loop_flags |= PartialPeelLoop; }
@@ -155,11 +171,15 @@ class CountedLoopNode : public LoopNode {
   // unroll,optimize,unroll,optimize,... is making progress
   int _node_count_before_unroll;
 
+  // If slp analysis is performed, record the maximum pertinent
+  // unroll factor
+  int _slp_max_unroll;
+
 public:
   CountedLoopNode( Node *entry, Node *backedge )
     : LoopNode(entry, backedge), _main_idx(0), _trip_count(max_juint),
       _profile_trip_cnt(COUNT_UNKNOWN), _unrolled_count_log2(0),
-      _node_count_before_unroll(0) {
+      _node_count_before_unroll(0), _slp_max_unroll(0) {
     init_class_id(Class_CountedLoop);
     // Initialize _trip_count to the largest possible value.
     // Will be reset (lower) if the loop's trip count is known.
@@ -171,6 +191,9 @@ public:
   Node *init_control() const { return in(EntryControl); }
   Node *back_control() const { return in(LoopBackControl); }
   CountedLoopEndNode *loopexit() const;
+  CountedLoopEndNode *outer_loop_exit() const { return loopexit(); }
+  Node *skip_strip_mined(int expect_skeleton = 1) { return this; }
+  CountedLoopEndNode *find_pre_loop_end() const;
   Node *init_trip() const;
   Node *stride() const;
   int   stride_con() const;
@@ -215,7 +238,7 @@ public:
   void set_normal_loop(                    ) { _loop_flags &= ~PreMainPostFlagsMask; }
 
   void set_trip_count(uint tc) { _trip_count = tc; }
-  uint trip_count()            { return _trip_count; }
+  uint trip_count() const      { return _trip_count; }
 
   bool has_exact_trip_count() const { return (_loop_flags & HasExactTripCount) != 0; }
   void set_exact_trip_count(uint tc) {
@@ -227,13 +250,16 @@ public:
   }
 
   void set_profile_trip_cnt(float ptc) { _profile_trip_cnt = ptc; }
-  float profile_trip_cnt()             { return _profile_trip_cnt; }
+  float profile_trip_cnt() const       { return _profile_trip_cnt; }
 
   void double_unrolled_count() { _unrolled_count_log2++; }
-  int  unrolled_count()        { return 1 << MIN2(_unrolled_count_log2, BitsPerInt-3); }
+  int  unrolled_count() const  { return 1 << MIN2(_unrolled_count_log2, BitsPerInt-3); }
 
   void set_node_count_before_unroll(int ct) { _node_count_before_unroll = ct; }
-  int  node_count_before_unroll()           { return _node_count_before_unroll; }
+  int  node_count_before_unroll() const     { return _node_count_before_unroll; }
+
+  void set_slp_max_unroll(int unroll_factor) { _slp_max_unroll = unroll_factor; }
+  int  slp_max_unroll() const                { return _slp_max_unroll; }
 
 #ifndef PRODUCT
   virtual void dump_spec(outputStream *st) const;
@@ -359,6 +385,8 @@ public:
   Node_List* _safepts;          // List of safepoints in this loop
   Node_List* _required_safept;  // A inner loop cannot delete these safepts;
   bool  _allow_optimizations;   // Allow loop optimizations
+  int   _local_loop_unroll_limit;
+  int   _local_loop_unroll_factor;
 
   IdealLoopTree( PhaseIdealLoop* phase, Node *head, Node *tail )
     : _parent(0), _next(0), _child(0),
@@ -367,6 +395,8 @@ public:
       _safepts(NULL),
       _required_safept(NULL),
       _allow_optimizations(true),
+      _local_loop_unroll_limit(0),
+      _local_loop_unroll_factor(0),
       _nest(0), _irreducible(0), _has_call(0), _has_sfpt(0), _rce_candidate(0)
   { }
 
@@ -458,7 +488,10 @@ public:
 
   // Return TRUE or FALSE if the loop should be unrolled or not.  Unroll if
   // the loop is a CountedLoop and the body is small enough.
-  bool policy_unroll( PhaseIdealLoop *phase ) const;
+  bool policy_unroll( PhaseIdealLoop *phase );
+
+  // Loop analyses to map to a maximal superword unrolling for vectorization.
+  void policy_unroll_slp_analysis(CountedLoopNode *cl, PhaseIdealLoop *phase, int future_unroll_ct);
 
   // Return TRUE or FALSE if the loop should be range-check-eliminated.
   // Gather a list of IF tests that are dominated by iteration splitting;
@@ -495,9 +528,9 @@ public:
   // Put loop body on igvn work list
   void record_for_igvn();
 
-  bool is_loop()    { return !_irreducible && _tail && !_tail->is_top(); }
-  bool is_inner()   { return is_loop() && _child == NULL; }
-  bool is_counted() { return is_loop() && _head != NULL && _head->is_CountedLoop(); }
+  bool is_loop() const    { return !_irreducible && _tail && !_tail->is_top(); }
+  bool is_inner() const   { return is_loop() && _child == NULL; }
+  bool is_counted() const { return is_loop() && _head != NULL && _head->is_CountedLoop(); }
 
 #ifndef PRODUCT
   void dump_head( ) const;      // Dump loop head only
@@ -573,7 +606,7 @@ class PhaseIdealLoop : public PhaseTransform {
 
   // Set/get control node out.  Set lower bit to distinguish from IdealLoopTree
   // Returns true if "n" is a data node, false if it's a control node.
-  bool has_ctrl( Node *n ) const { return ((intptr_t)_nodes[n->_idx]) & 1; }
+  bool has_ctrl( const Node *n ) const { return ((intptr_t)_nodes[n->_idx]) & 1; }
 
   // clear out dead code after build_loop_late
   Node_List _deadlist;
@@ -620,9 +653,11 @@ class PhaseIdealLoop : public PhaseTransform {
 
 public:
 
+  PhaseIterGVN &igvn() const { return _igvn; }
+
   static bool is_canonical_main_loop_entry(CountedLoopNode* cl);
 
-  bool has_node( Node* n ) const {
+  bool has_node( const Node* n ) const {
     guarantee(n != NULL, "No Node.");
     return _nodes[n->_idx] != NULL;
   }
@@ -653,7 +688,7 @@ public:
   // location of all Nodes in the subsumed block, we lazily do it.  As we
   // pull such a subsumed block out of the array, we write back the final
   // correct block.
-  Node *get_ctrl( Node *i ) {
+  Node *get_ctrl( const Node *i ) {
     assert(has_node(i), "");
     Node *n = get_ctrl_no_update(i);
     _nodes.map( i->_idx, (Node*)((intptr_t)n + 1) );
@@ -674,12 +709,12 @@ public:
   }
 
 private:
-  Node *get_ctrl_no_update_helper(Node *i) const {
+  Node *get_ctrl_no_update_helper(const Node *i) const {
     assert(has_ctrl(i), "should be control, not loop");
     return (Node*)(((intptr_t)_nodes[i->_idx]) & ~1);
   }
 
-  Node *get_ctrl_no_update(Node *i) const {
+  Node *get_ctrl_no_update(const Node *i) const {
     assert( has_ctrl(i), "" );
     Node *n = get_ctrl_no_update_helper(i);
     if (!n->in(0)) {
@@ -833,7 +868,7 @@ public:
   Node* exact_limit( IdealLoopTree *loop );
 
   // Return a post-walked LoopNode
-  IdealLoopTree *get_loop( Node *n ) const {
+  IdealLoopTree *get_loop( const Node *n ) const {
     // Dead nodes have no loop, so return the top level loop instead
     if (!has_node(n))  return _ltree_root;
     assert(!has_ctrl(n), "");
@@ -841,8 +876,12 @@ public:
   }
 
   // Is 'n' a (nested) member of 'loop'?
-  int is_member( const IdealLoopTree *loop, Node *n ) const {
-    return loop->is_member(get_loop(n)); }
+  int is_member( const IdealLoopTree *loop, const Node *n ) const {
+    return loop->is_member(get_loop(n));
+  }
+  bool ctrl_is_member( const IdealLoopTree *loop, const Node *n ) {
+    return loop->is_member(get_loop(get_ctrl(n))) != 0;
+  }
 
   // This is the basic building block of the loop optimizations.  It clones an
   // entire loop body.  It makes an old_new loop body mapping; with this
@@ -1079,6 +1118,9 @@ public:
   void set_created_loop_node() { _created_loop_node = true; }
   bool created_loop_node()     { return _created_loop_node; }
   void register_new_node( Node *n, Node *blk );
+  void register_new_node_with_ctrl_of( Node *new_node, Node *ctrl_of ) {
+    register_new_node(new_node, get_ctrl(ctrl_of));
+  }
 
 #ifdef ASSERT
   void dump_bad_graph(const char* msg, Node* n, Node* early, Node* LCA);

@@ -2723,12 +2723,16 @@ void PhaseIdealLoop::build_and_optimize(bool do_split_ifs, bool skip_loop_opts) 
 
   // Convert scalar to superword operations at the end of all loop opts.
   if (UseSuperWord && C->has_loops() && !C->major_progress()) {
-    // SuperWord transform
-    SuperWord sw(this);
     for (LoopTreeIterator iter(_ltree_root); !iter.done(); iter.next()) {
       IdealLoopTree* lpt = iter.current();
       if (lpt->is_counted()) {
-        sw.transform_loop(lpt);
+        VLoop vloop(lpt);
+        if (vloop.check_preconditions()) {
+          SuperWord sw(vloop);
+          if (sw.transform_loop()) {
+            C->set_major_progress();
+          }
+        }
       }
     }
   }

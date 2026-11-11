@@ -34,6 +34,7 @@
 #include "opto/rootnode.hpp"
 #include "opto/runtime.hpp"
 #include "opto/subnode.hpp"
+#include "opto/superword.hpp"
 
 //------------------------------is_loop_exit-----------------------------------
 // Given an IfNode, return the loop-exiting projection or NULL if both
@@ -635,7 +636,7 @@ bool IdealLoopTree::policy_maximally_unroll( PhaseIdealLoop *phase ) const {
 //------------------------------policy_unroll----------------------------------
 // Return TRUE or FALSE if the loop should be unrolled or not.  Unroll if
 // the loop is a CountedLoop and the body is small enough.
-bool IdealLoopTree::policy_unroll( PhaseIdealLoop *phase ) const {
+bool IdealLoopTree::policy_unroll( PhaseIdealLoop *phase ) {
 
   CountedLoopNode *cl = _head->as_CountedLoop();
   assert(cl->is_normal_loop() || cl->is_main_loop(), "");
@@ -647,8 +648,25 @@ bool IdealLoopTree::policy_unroll( PhaseIdealLoop *phase ) const {
   // After split at least one iteration will be executed in pre-loop.
   if (cl->trip_count() <= (uint)(cl->is_normal_loop() ? 2 : 1)) return false;
 
+  _local_loop_unroll_limit  = LoopUnrollLimit;
+  _local_loop_unroll_factor = 4;
   int future_unroll_ct = cl->unrolled_count() * 2;
-  if (future_unroll_ct > LoopMaxUnroll) return false;
+  if (!cl->do_unroll_only()) {
+    if (SuperWordLoopUnrollAnalysis) {
+      policy_unroll_slp_analysis(cl, phase, future_unroll_ct);
+    }
+  }
+
+  int slp_max_unroll_factor = cl->slp_max_unroll();
+  if ((LoopMaxUnroll < _local_loop_unroll_factor) &&
+      ((int)future_unroll_ct <= _local_loop_unroll_factor) &&
+      (slp_max_unroll_factor >= future_unroll_ct) &&
+      (1.0f * future_unroll_ct <= cl->profile_trip_cnt())) {
+    // Once superword's maximal unroll factor is set and is larger than LoopMaxUnroll,
+    // allow the loop to be unrolled up to _local_loop_unroll_factor.
+  } else {
+    if (future_unroll_ct > LoopMaxUnroll) return false;
+  }
 
   // Check for initial stride being a small enough constant
   if (abs(cl->stride_con()) > (1<<2)*future_unroll_ct) return false;
@@ -742,15 +760,72 @@ bool IdealLoopTree::policy_unroll( PhaseIdealLoop *phase ) const {
     } // switch
   }
 
+  if (UseSuperWord) {
+    // Only attempt slp analysis when user controls do not prohibit it
+    if (LoopMaxUnroll > _local_loop_unroll_factor) {
+      // Once policy_slp_analysis succeeds, mark the loop with the
+      // maximal unroll factor so that we minimize analysis passes
+      if (future_unroll_ct >= _local_loop_unroll_factor) {
+        policy_unroll_slp_analysis(cl, phase, future_unroll_ct);
+      }
+    }
+  }
+
+  int unroll_limit = (uint)LoopUnrollLimit;
+  if ((uint)_local_loop_unroll_limit > LoopUnrollLimit) {
+    if (slp_max_unroll_factor >= future_unroll_ct && (future_unroll_ct <= _local_loop_unroll_factor)) {
+      unroll_limit = _local_loop_unroll_limit;
+    }
+  }
+
   // Check for being too big
-  if (body_size > (uint)LoopUnrollLimit) {
-    if (xors_in_loop >= 4 && body_size < (uint)LoopUnrollLimit*4) return true;
+  if (body_size > (uint)unroll_limit) {
+    if ((cl->is_subword_loop() || xors_in_loop >= 4) && body_size < (uint)LoopUnrollLimit*4) return true;
     // Normal case: loop too big
     return false;
   }
 
+#ifndef PRODUCT
+  if (cl->do_unroll_only()) {
+    if (TraceSuperWordLoopUnrollAnalysis) {
+      tty->print_cr("policy_unroll passed vector loop(vlen=%d, factor = %d)\n",
+                    slp_max_unroll_factor, future_unroll_ct);
+    }
+  }
+#endif
+
   // Unroll once!  (Each trip will soon do double iterations)
   return true;
+}
+
+void IdealLoopTree::policy_unroll_slp_analysis(CountedLoopNode *cl, PhaseIdealLoop *phase, int future_unroll_ct) {
+  // Enable this functionality target by target as needed
+  if (SuperWordLoopUnrollAnalysis) {
+    if (!cl->was_slp()) {
+      VLoop vloop(this, true);
+      if (vloop.check_preconditions()) {
+        SuperWord sw(vloop);
+        sw.unrolling_analysis( _local_loop_unroll_factor);
+      }
+    }
+
+    if (cl->has_passed_slp()) {
+      int slp_max_unroll_factor = cl->slp_max_unroll();
+      if ((slp_max_unroll_factor >= future_unroll_ct) &&
+          (LoopMaxUnroll >= future_unroll_ct)) {
+        int new_limit = cl->node_count_before_unroll() * 2;
+        if (new_limit > LoopUnrollLimit) {
+#ifndef PRODUCT
+          if (TraceSuperWordLoopUnrollAnalysis) {
+            tty->print_cr("slp analysis unroll=%d, default limit=%d\n", new_limit, _local_loop_unroll_limit);
+          }
+#endif
+          _local_loop_unroll_limit = new_limit;
+          _local_loop_unroll_factor = slp_max_unroll_factor;
+        }
+      }
+    }
+  }
 }
 
 //------------------------------policy_align-----------------------------------
@@ -2803,4 +2878,24 @@ bool PhaseIdealLoop::intrinsify_fill(IdealLoopTree* lpt) {
   }
 
   return true;
+}
+
+CountedLoopEndNode* CountedLoopNode::find_pre_loop_end() const {
+  if (!PhaseIdealLoop::is_canonical_main_loop_entry((CountedLoopNode*)this)) {
+    return NULL;
+  }
+  Node* ctrl = in(LoopNode::EntryControl);
+  Node* iffm = ctrl->in(0);
+  Node* p_f = iffm->in(0);
+  if (p_f->Opcode() != Op_IfFalse) {
+    return NULL;
+  }
+  if (!p_f->in(0)->is_CountedLoopEnd()) {
+    return NULL;
+  }
+  CountedLoopEndNode* pre_end = p_f->in(0)->as_CountedLoopEnd();
+  if (pre_end->loopnode() == NULL || !pre_end->loopnode()->is_pre_loop()) {
+    return NULL;
+  }
+  return pre_end;
 }

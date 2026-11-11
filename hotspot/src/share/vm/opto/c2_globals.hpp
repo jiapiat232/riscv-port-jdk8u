@@ -330,6 +330,39 @@
   develop(bool, SuperWordRTDepCheck, false,                                 \
           "Enable runtime dependency checks.")                              \
                                                                             \
+  product_pd(bool, SuperWordLoopUnrollAnalysis,                             \
+          "Map number of unrolls for main loop via "                        \
+          "Superword Level Parallelism analysis")                           \
+                                                                            \
+  notproduct(bool, TraceSuperWordLoopUnrollAnalysis, false,                 \
+          "Trace what Superword Level Parallelism analysis applies")        \
+                                                                            \
+  product(bool, SuperWordReductions, true,                                  \
+          "Enable reductions support in superword")                         \
+                                                                            \
+  product(intx, SuperWordAutomaticAlignment, 1,                             \
+          "0: No alignment of vectors in loop. "                            \
+          "1: Checks aligned_to_ref is aligned (as much as possible). "     \
+          "2: Checks that all refs are aligned (slow).")                    \
+                                                                            \
+  product(intx, SuperWordStoreToLoadForwardingFailureDetection, 16,         \
+          "Threshold in bytes for detection of store-to-load forwarding "   \
+          "failure in SuperWord.")                                          \
+                                                                            \
+  diagnostic(intx, AutoVectorizationOverrideProfitability, 1,               \
+          "0: Always consider vectorization unprofitable. "                 \
+          "1: Use normal cost model profitability heuristic. "              \
+          "2: Always consider vectorization profitable.")                   \
+                                                                            \
+  develop(bool, VerifyAlignVector, false,                                   \
+          "Verify that when AlignVector is enabled all vectors are aligned")\
+                                                                            \
+  product(bool, UseSubwordForMaxVector, true,                               \
+          "Use Subword Analysis to set maximum vector size")                \
+                                                                            \
+  product(bool, UseVectorCmov, false,                                       \
+          "Use Vectorized Cmov")                                            \
+                                                                            \
   notproduct(bool, TraceSuperWord, false,                                   \
           "Trace superword transforms")                                     \
                                                                             \

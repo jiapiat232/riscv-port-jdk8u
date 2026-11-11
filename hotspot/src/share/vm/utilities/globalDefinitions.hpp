@@ -1506,6 +1506,20 @@ JAVA_INTEGER_OP(*, java_multiply, jlong, julong)
 
 #undef JAVA_INTEGER_OP
 
+inline jint java_negate(jint v) {
+  return java_subtract((jint)0, v);
+}
+
+inline jlong java_negate(jlong v) {
+  return java_subtract((jlong)0, v);
+}
+
+template <class T> inline void swap(T& a, T& b) {
+  T tmp = a;
+  a = b;
+  b = tmp;
+}
+
 // Dereference vptr
 // All C++ compilers that we know of have the vtbl pointer in the first
 // word.  If there are exceptions, this function needs to be made compiler

@@ -183,6 +183,11 @@ template<class E> class GrowableArray : public GenericGrowableArray {
     for (; i < _max; i++) ::new ((void*)&_data[i]) E();
   }
 
+  GrowableArray(Arena* arena, int initial_size) : GenericGrowableArray(arena, initial_size, 0) {
+    _data = (E*)raw_allocate(sizeof(E));
+    for (int i = 0; i < _max; i++) ::new ((void*)&_data[i]) E();
+  }
+
   GrowableArray(Arena* arena, int initial_size, int initial_len, const E& filler) : GenericGrowableArray(arena, initial_size, initial_len) {
     _data = (E*)raw_allocate(sizeof(E));
     int i = 0;
@@ -316,6 +321,29 @@ template<class E> class GrowableArray : public GenericGrowableArray {
     return -1;
   }
 
+  template <typename UnaryPredicate>
+  int find_if(UnaryPredicate predicate) const {
+    for (int i = 0; i < _len; i++) {
+      if (predicate(_data[i])) return i;
+    }
+    return -1;
+  }
+
+  void swap(const int i, const int j) {
+    assert(0 <= i && i < _len, "illegal index i");
+    assert(0 <= j && j < _len, "illegal index j");
+    ::swap(_data[i], _data[j]);
+  }
+
+  void swap(GrowableArray<E>& other) {
+    ::swap(_len, other._len);
+    ::swap(_max, other._max);
+    ::swap(_arena, other._arena);
+    ::swap(_memflags, other._memflags);
+    DEBUG_ONLY(::swap(_nesting, other._nesting);)
+    ::swap(_data, other._data);
+  }
+
   int  find_from_end(void* token, bool f(void*, E)) const {
     // start at the end of the array
     for (int i = _len-1; i >= 0; i--) {
@@ -369,11 +397,13 @@ template<class E> class GrowableArray : public GenericGrowableArray {
     }
   }
 
-  void sort(int f(E*,E*)) {
+  void sort(int f(E*, E*)) {
+    if (_data == NULL) return;
     qsort(_data, length(), sizeof(E), (_sort_Fn)f);
   }
   // sort by fixed-stride sub arrays:
-  void sort(int f(E*,E*), int stride) {
+  void sort(int f(E*, E*), int stride) {
+    if (_data == NULL) return;
     qsort(_data, length() / stride, sizeof(E) * stride, (_sort_Fn)f);
   }
 
@@ -483,7 +513,7 @@ template<class E> class GrowableArrayIterator : public StackObj {
 
  public:
   GrowableArrayIterator<E>& operator++()  { ++_position; return *this; }
-  E operator*()                           { return _array->at(_position); }
+  const E& operator*() const              { return _array->at(_position); }
 
   bool operator==(const GrowableArrayIterator<E>& rhs)  {
     assert(_array == rhs._array, "iterator belongs to different array");

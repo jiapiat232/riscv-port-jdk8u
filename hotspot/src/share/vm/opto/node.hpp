@@ -127,6 +127,7 @@ class PhiNode;
 class Pipeline;
 class ProjNode;
 class RegMask;
+class ReductionNode;
 class RegionNode;
 class RootNode;
 class SafePointNode;
@@ -684,8 +685,9 @@ public:
     DEFINE_CLASS_ID(Mul,      Node, 12)
     DEFINE_CLASS_ID(Vector,   Node, 13)
     DEFINE_CLASS_ID(ClearArray, Node, 14)
+    DEFINE_CLASS_ID(Reduction, Node, 15)
 
-    _max_classes  = ClassMask_ClearArray
+    _max_classes  = ClassMask_Reduction
   };
   #undef DEFINE_CLASS_ID
 
@@ -820,6 +822,7 @@ public:
   DEFINE_CLASS_QUERY(PCTable)
   DEFINE_CLASS_QUERY(Phi)
   DEFINE_CLASS_QUERY(Proj)
+  DEFINE_CLASS_QUERY(Reduction)
   DEFINE_CLASS_QUERY(Region)
   DEFINE_CLASS_QUERY(Root)
   DEFINE_CLASS_QUERY(SafePoint)
@@ -878,6 +881,8 @@ public:
 
   // The node is a "macro" node which needs to be expanded before matching
   bool is_macro() const { return (_flags & Flag_is_macro) != 0; }
+
+  bool is_memory_phi() const { return is_Phi() && (bottom_type() == Type::MEMORY); }
   // The node is expensive: the best control is set during loop opts
   bool is_expensive() const { return (_flags & Flag_is_expensive) != 0 && in(0) != NULL; }
 
@@ -1433,7 +1438,7 @@ public:
   Unique_Node_List(Arena *a) : Node_List(a), _in_worklist(a), _clock_index(0) {}
 
   void remove( Node *n );
-  bool member( Node *n ) { return _in_worklist.test(n->_idx) != 0; }
+  bool member( const Node *n ) const { return _in_worklist.test(n->_idx) != 0; }
   VectorSet &member_set(){ return _in_worklist; }
 
   void push( Node *b ) {

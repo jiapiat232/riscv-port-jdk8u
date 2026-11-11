@@ -281,6 +281,21 @@ public:
     return (Matcher::max_vector_size(bt) >= size &&
             Matcher::min_vector_size(bt) <= size);
   }
+  static const int max_vector_size_auto_vectorization(const BasicType bt) {
+    return max_vector_size(bt);
+  }
+  static const bool match_rule_supported_vector(int opcode, int vlen, BasicType bt) {
+    return match_rule_supported(opcode) && vector_size_supported(bt, vlen);
+  }
+  static const bool match_rule_supported_auto_vectorization(int opcode, int vlen, BasicType bt) {
+    return match_rule_supported_vector(opcode, vlen, bt);
+  }
+  static const bool match_rule_supported_vector_masked(int opcode, int vlen, BasicType bt) {
+    return false;
+  }
+  static uint float_pressure_limit() {
+    return (uint)FLOATPRESSURE;
+  }
 
   // Vector ideal reg
   static const uint vector_ideal_reg(int len);

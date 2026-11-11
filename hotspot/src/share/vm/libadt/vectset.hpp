@@ -55,6 +55,7 @@ protected:
 
 public:
   VectorSet(Arena *arena);                      // Creates a new, empty set.
+  VectorSet() : VectorSet(Thread::current()->resource_area()) {}
   VectorSet(const VectorSet &s) : Set(s._set_arena) {slamin(s);} // Set clone; deep-copy guts
   Set &operator =(const Set &s);                // Set clone; deep-copy guts
   VectorSet &operator =(const VectorSet &s)     // Set clone; deep-copy guts
@@ -101,6 +102,9 @@ public:
   void Reset(void) {                // Reset a set
     memset( data, 0, size*sizeof(uint32) );
   }
+  void reset() { Reset(); }
+  void clear() { Clear(); }
+  bool is_empty() const { return Size() == 0; }
 
   /* Removed for MCC BUG
      operator const VectorSet* (void) const { return this; } */

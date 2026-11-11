@@ -177,6 +177,7 @@ public:
   }
 
   bool is_tripcount() const;
+  bool is_tripcount(BasicType bt) const { return (bt == T_INT) && is_tripcount(); }
 
   // Determine a unique non-trivial input, if any.
   // Ignore casts if it helps.  Return NULL on failure.

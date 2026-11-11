@@ -1739,6 +1739,9 @@ const int Matcher::vector_width_in_bytes(BasicType bt) {
     return 0;
   }
   int size = MIN2(16, (int)MaxVectorSize);
+  if (size < 2 * type2aelembytes(bt)) {
+    return 0;
+  }
   if (size < 8) {
     return 0;
   }
@@ -1753,7 +1756,8 @@ const int Matcher::min_vector_size(const BasicType bt) {
   if (!UseRVV) {
     return 0;
   }
-  return 8 / type2aelembytes(bt);
+  int size = MAX2(2, 8 / type2aelembytes(bt));
+  return MIN2(size, max_vector_size(bt));
 }
 
 const uint Matcher::vector_ideal_reg(int len) {

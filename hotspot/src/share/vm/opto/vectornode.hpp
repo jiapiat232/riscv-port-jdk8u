@@ -53,13 +53,43 @@ class VectorNode : public TypeNode {
   virtual uint ideal_reg() const { return Matcher::vector_ideal_reg(vect_type()->length_in_bytes()); }
 
   static VectorNode* scalar2vector(Compile* C, Node* s, uint vlen, const Type* opd_t);
+  static VectorNode* scalar2vector(Compile* C, Node* s, uint vlen, BasicType bt, int max_vlen = 0);
+  static VectorNode* scalar2vector(Node* s, uint vlen, const Type* opd_t) {
+    return scalar2vector(Compile::current(), s, vlen, opd_t);
+  }
+  static VectorNode* scalar2vector(Node* s, uint vlen, BasicType bt, int max_vlen = 0) {
+    return scalar2vector(Compile::current(), s, vlen, bt, max_vlen);
+  }
   static VectorNode* shift_count(Compile* C, Node* shift, Node* cnt, uint vlen, BasicType bt);
-  static VectorNode* make(Compile* C, int opc, Node* n1, Node* n2, uint vlen, BasicType bt);
+  static VectorNode* shift_count(Node* shift, Node* cnt, uint vlen, BasicType bt) {
+    return shift_count(Compile::current(), shift, cnt, vlen, bt);
+  }
+  static VectorNode* shift_count(int opc, Node* cnt, uint vlen, BasicType bt);
+  static int shift_count_opcode(int opc);
+  static VectorNode* make(Compile* C, int opc, Node* n1, Node* n2, uint vlen, BasicType bt, bool is_var_shift = false);
+  static VectorNode* make(int opc, Node* n1, Node* n2, uint vlen, BasicType bt, bool is_var_shift = false) {
+    return make(Compile::current(), opc, n1, n2, vlen, bt, is_var_shift);
+  }
+  static VectorNode* make(Compile* C, int vopc, Node* n1, Node* n2, const TypeVect* vt, bool is_mask = false, bool is_var_shift = false);
+  static VectorNode* make(int vopc, Node* n1, Node* n2, const TypeVect* vt, bool is_mask = false, bool is_var_shift = false) {
+    return make(Compile::current(), vopc, n1, n2, vt, is_mask, is_var_shift);
+  }
 
   static int  opcode(int opc, BasicType bt);
   static bool implemented(int opc, uint vlen, BasicType bt);
-  static bool is_shift(Node* n);
+  static bool is_shift(const Node* n);
+  static bool is_shift_opcode(int opc);
+  static bool can_transform_shift_op(Node* n, BasicType bt);
+  static bool is_convert_opcode(int opc);
+  static bool is_minmax_opcode(int opc);
   static bool is_invariant_vector(Node* n);
+  static bool is_muladds2i(const Node* n) { return false; }
+  static bool is_roundopD(Node* n) { return false; }
+  static bool is_scalar_rotate(Node* n) { return false; }
+  static bool is_vector_rotate_supported(int vopc, uint vlen, BasicType bt) { return false; }
+  static bool is_populate_index_supported(BasicType bt);
+  static bool is_type_transition_short_to_int(Node* n) { return false; }
+  static bool is_type_transition_to_int(Node* n) { return false; }
   // [Start, end) half-open range defining which operands are vectors
   static void vector_operands(Node* n, uint* start, uint* end);
 };
@@ -162,6 +192,14 @@ class SubVDNode : public VectorNode {
   virtual int Opcode() const;
 };
 
+//------------------------------MulVBNode--------------------------------------
+// Vector multiply byte
+class MulVBNode : public VectorNode {
+ public:
+  MulVBNode(Node* in1, Node* in2, const TypeVect* vt) : VectorNode(in1,in2,vt) {}
+  virtual int Opcode() const;
+};
+
 //------------------------------MulVSNode--------------------------------------
 // Vector multiply short
 class MulVSNode : public VectorNode {
@@ -175,6 +213,14 @@ class MulVSNode : public VectorNode {
 class MulVINode : public VectorNode {
  public:
   MulVINode(Node* in1, Node* in2, const TypeVect* vt) : VectorNode(in1,in2,vt) {}
+  virtual int Opcode() const;
+};
+
+//------------------------------MulVLNode--------------------------------------
+// Vector multiply long
+class MulVLNode : public VectorNode {
+ public:
+  MulVLNode(Node* in1, Node* in2, const TypeVect* vt) : VectorNode(in1,in2,vt) {}
   virtual int Opcode() const;
 };
 
@@ -374,6 +420,11 @@ class LoadVectorNode : public LoadNode {
   static LoadVectorNode* make(Compile* C, int opc, Node* ctl, Node* mem,
                               Node* adr, const TypePtr* atyp, uint vlen, BasicType bt,
                               ControlDependency control_dependency = LoadNode::DependsOnlyOnTest);
+  static LoadVectorNode* make(int opc, Node* ctl, Node* mem,
+                              Node* adr, const TypePtr* atyp, uint vlen, BasicType bt,
+                              ControlDependency control_dependency = LoadNode::DependsOnlyOnTest) {
+    return make(Compile::current(), opc, ctl, mem, adr, atyp, vlen, bt, control_dependency);
+  }
 };
 
 //------------------------------StoreVectorNode--------------------------------
@@ -398,6 +449,11 @@ class StoreVectorNode : public StoreNode {
   static StoreVectorNode* make(Compile* C, int opc, Node* ctl, Node* mem,
                                Node* adr, const TypePtr* atyp, Node* val,
                                uint vlen);
+  static StoreVectorNode* make(int opc, Node* ctl, Node* mem,
+                               Node* adr, const TypePtr* atyp, Node* val,
+                               uint vlen) {
+    return make(Compile::current(), opc, ctl, mem, adr, atyp, val, vlen);
+  }
 };
 
 
@@ -467,8 +523,14 @@ class PackNode : public VectorNode {
 
   // Create a binary tree form for Packs. [lo, hi) (half-open) range
   PackNode* binary_tree_pack(Compile* C, int lo, int hi);
+  PackNode* binary_tree_pack(int lo, int hi) {
+    return binary_tree_pack(Compile::current(), lo, hi);
+  }
 
   static PackNode* make(Compile* C, Node* s, uint vlen, BasicType bt);
+  static PackNode* make(Node* s, uint vlen, BasicType bt) {
+    return make(Compile::current(), s, vlen, bt);
+  }
 };
 
 //------------------------------PackBNode--------------------------------------
@@ -634,6 +696,147 @@ class ExtractDNode : public ExtractNode {
   virtual int Opcode() const;
   virtual const Type *bottom_type() const { return Type::DOUBLE; }
   virtual uint ideal_reg() const { return Op_RegD; }
+};
+
+//------------------------------PopulateIndexNode------------------------------
+// Populate a vector with linearly increasing indices starting at in1 with stride in2
+class PopulateIndexNode : public VectorNode {
+ public:
+  PopulateIndexNode(Node* in1, Node* in2, const TypeVect* vt) : VectorNode(in1, in2, vt) {}
+  virtual int Opcode() const;
+};
+
+//==============================Reduction_Nodes================================
+
+//------------------------------ReductionNode----------------------------------
+// Perform reduction of a vector
+class ReductionNode : public Node {
+ private:
+  const Type* _bottom_type;
+  const TypeVect* _vect_type;
+ public:
+  ReductionNode(Node* ctrl, Node* in1, Node* in2) : Node(ctrl, in1, in2),
+    _bottom_type(in1->bottom_type()), _vect_type(in2->bottom_type()->is_vect()) {
+    init_class_id(Class_Reduction);
+  }
+
+  virtual int Opcode() const;
+
+  static ReductionNode* make(Compile* C, int opc, Node* ctrl, Node* in1, Node* in2, BasicType bt);
+  static ReductionNode* make(int opc, Node* ctrl, Node* in1, Node* in2, BasicType bt) {
+    return make(Compile::current(), opc, ctrl, in1, in2, bt);
+  }
+  static Node* make_identity_con_scalar(PhaseIterGVN& igvn, int opc, BasicType bt);
+  static int  opcode(int opc, BasicType bt);
+  static bool implemented(int opc, uint vlen, BasicType bt);
+  static bool auto_vectorization_requires_strict_order(int vopc) {
+    return vopc == Op_AddReductionVF || vopc == Op_AddReductionVD ||
+           vopc == Op_MulReductionVF || vopc == Op_MulReductionVD;
+  }
+
+  virtual const Type* bottom_type() const { return _bottom_type; }
+  const TypeVect* vect_type() const { return _vect_type; }
+
+  virtual uint hash() const { return Node::hash() + _vect_type->hash(); }
+  virtual uint cmp(const Node &n) const {
+    return Node::cmp(n) && (_vect_type == ((ReductionNode&)n)._vect_type);
+  }
+  virtual uint size_of() const { return sizeof(*this); }
+  virtual uint ideal_reg() const { return bottom_type()->ideal_reg(); }
+};
+
+class AddReductionVINode : public ReductionNode {
+ public:
+  AddReductionVINode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return TypeInt::INT; }
+  virtual uint ideal_reg() const { return Op_RegI; }
+};
+
+class AddReductionVLNode : public ReductionNode {
+ public:
+  AddReductionVLNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return TypeLong::LONG; }
+  virtual uint ideal_reg() const { return Op_RegL; }
+};
+
+class AddReductionVFNode : public ReductionNode {
+ public:
+  AddReductionVFNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return Type::FLOAT; }
+  virtual uint ideal_reg() const { return Op_RegF; }
+};
+
+class AddReductionVDNode : public ReductionNode {
+ public:
+  AddReductionVDNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return Type::DOUBLE; }
+  virtual uint ideal_reg() const { return Op_RegD; }
+};
+
+class MulReductionVINode : public ReductionNode {
+ public:
+  MulReductionVINode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return TypeInt::INT; }
+  virtual uint ideal_reg() const { return Op_RegI; }
+};
+
+class MulReductionVLNode : public ReductionNode {
+ public:
+  MulReductionVLNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return TypeLong::LONG; }
+  virtual uint ideal_reg() const { return Op_RegL; }
+};
+
+class MulReductionVFNode : public ReductionNode {
+ public:
+  MulReductionVFNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return Type::FLOAT; }
+  virtual uint ideal_reg() const { return Op_RegF; }
+};
+
+class MulReductionVDNode : public ReductionNode {
+ public:
+  MulReductionVDNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+  virtual const Type* bottom_type() const { return Type::DOUBLE; }
+  virtual uint ideal_reg() const { return Op_RegD; }
+};
+
+class MinReductionVNode : public ReductionNode {
+ public:
+  MinReductionVNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+};
+
+class MaxReductionVNode : public ReductionNode {
+ public:
+  MaxReductionVNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+};
+
+class AndReductionVNode : public ReductionNode {
+ public:
+  AndReductionVNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+};
+
+class OrReductionVNode : public ReductionNode {
+ public:
+  OrReductionVNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
+};
+
+class XorReductionVNode : public ReductionNode {
+ public:
+  XorReductionVNode(Node* ctrl, Node* in1, Node* in2) : ReductionNode(ctrl, in1, in2) {}
+  virtual int Opcode() const;
 };
 
 #endif // SHARE_VM_OPTO_VECTORNODE_HPP
