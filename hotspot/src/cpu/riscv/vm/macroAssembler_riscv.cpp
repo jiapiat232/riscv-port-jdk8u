@@ -1750,7 +1750,6 @@ void MacroAssembler::g1_write_barrier_post(Register store_addr,
          tmp2 != noreg, "expecting a register");
 
   Label done;
-  Label runtime;
 
   // Does store cross heap regions?
   xorr(tmp, store_addr, new_val);
@@ -1760,46 +1759,21 @@ void MacroAssembler::g1_write_barrier_post(Register store_addr,
   // Crosses regions, storing NULL?
   beqz(new_val, done);
 
-  // Storing region crossing non-NULL, is card already dirty?
+  // JEP 522: Unsynchronized unconditional card table check and mark.
+  // clean_card_val() == -1 (< 0), dirty_card_val() == 0 (>= 0), g1_young_card_val() == 32 (>= 0).
+  assert((int)CardTableModRefBS::clean_card_val() == -1, "must be -1");
+  assert((int)CardTableModRefBS::dirty_card_val() == 0, "must be 0");
+  assert((int)G1SATBCardTableModRefBS::g1_young_card_val() > 0, "must be > 0");
+
   const Register card_addr = tmp;
   srli(card_addr, store_addr, CardTableModRefBS::card_shift);
 
   load_byte_map_base(tmp2);
   add(card_addr, card_addr, tmp2);
-  lbu(tmp2, Address(card_addr, 0));
-  mv(t0, (int)G1SATBCardTableModRefBS::g1_young_card_val());
-  beq(tmp2, t0, done);
+  lb(tmp2, Address(card_addr, 0));
+  bgez(tmp2, done);
 
-  assert((int)CardTableModRefBS::dirty_card_val() == 0, "must be 0");
-  membar(StoreLoad);
-
-  lbu(tmp2, Address(card_addr, 0));
-  beqz(tmp2, done);
-
-  // Storing a region crossing, non-NULL oop, card is clean.
-  // Dirty card and log in thread dirty card queue.
   sb(zr, Address(card_addr, 0));
-
-  Address card_index(thread, in_bytes(JavaThread::dirty_card_queue_offset() +
-                                      PtrQueue::byte_offset_of_index()));
-  Address card_buffer(thread, in_bytes(JavaThread::dirty_card_queue_offset() +
-                                       PtrQueue::byte_offset_of_buf()));
-
-  ld(t0, card_index);
-  beqz(t0, runtime);
-  subi(t0, t0, wordSize);
-  sd(t0, card_index);
-  ld(tmp2, card_buffer);
-  add(t0, tmp2, t0);
-  sd(card_addr, Address(t0, 0));
-  j(done);
-
-  bind(runtime);
-  // Save live input values across C runtime leaf call
-  RegSet saved = RegSet::of(store_addr);
-  push_reg(saved, sp);
-  call_VM_leaf(CAST_FROM_FN_PTR(address, SharedRuntime::g1_wb_post), card_addr, thread);
-  pop_reg(saved, sp);
 
   bind(done);
 }

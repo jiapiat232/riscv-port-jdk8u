@@ -305,6 +305,32 @@ void PhaseMacroExpand::eliminate_card_mark(Node* p2x) {
   }
 }
 
+// JEP 475: Recognize G1 SATB pre-barrier field loads so they do not block
+// scalar replacement of non-escaping allocations.
+static bool is_g1_pre_barrier_load(Node* n) {
+  if (!UseG1GC || !n->is_Load()) return false;
+  Node* ctrl = n->in(0);
+  if (ctrl == NULL || !ctrl->is_IfTrue()) return false;
+  Node* iff = ctrl->in(0);
+  if (iff == NULL || !iff->is_If() || iff->req() < 2) return false;
+  Node* bol = iff->in(1);
+  if (bol == NULL || !bol->is_Bool() || bol->as_Bool()->_test._test != BoolTest::ne) return false;
+  Node* cmpx = bol->in(1);
+  if (cmpx == NULL || !cmpx->is_Cmp() || cmpx->req() < 3) return false;
+  if (!cmpx->in(2)->is_Con() || cmpx->in(2)->bottom_type()->is_int()->get_con() != 0) return false;
+  if (!cmpx->in(1)->is_Load()) return false;
+  Node* adr = cmpx->in(1)->as_Load()->in(MemNode::Address);
+  const int marking_offset = in_bytes(JavaThread::satb_mark_queue_offset() +
+                                      PtrQueue::byte_offset_of_active());
+  if (adr != NULL && adr->is_AddP() &&
+      adr->in(AddPNode::Address)->Opcode() == Op_ThreadLocal &&
+      adr->in(AddPNode::Offset)->is_Con() &&
+      adr->in(AddPNode::Offset)->bottom_type()->is_intptr_t()->get_con() == marking_offset) {
+    return true;
+  }
+  return false;
+}
+
 // Search for a memory operation for the specified memory slice.
 static Node *scan_mem_chain(Node *mem, int alias_idx, int offset, Node *start_mem, Node *alloc, PhaseGVN *phase) {
   Node *orig_mem = mem;
@@ -613,7 +639,7 @@ bool PhaseMacroExpand::can_eliminate_allocation(AllocateNode *alloc, GrowableArr
         for (DUIterator_Fast kmax, k = use->fast_outs(kmax);
                                    k < kmax && can_eliminate; k++) {
           Node* n = use->fast_out(k);
-          if (!n->is_Store() && n->Opcode() != Op_CastP2X) {
+          if (!n->is_Store() && n->Opcode() != Op_CastP2X && !is_g1_pre_barrier_load(n)) {
             DEBUG_ONLY(disq_node = n;)
             if (n->is_Load() || n->is_LoadStore()) {
               NOT_PRODUCT(fail_eliminate = "Field load";)
@@ -884,6 +910,9 @@ void PhaseMacroExpand::process_users_of_allocation(CallNode *alloc) {
             }
 #endif
             _igvn.replace_node(n, n->in(MemNode::Memory));
+          } else if (n->is_Load()) {
+            assert(UseG1GC, "must be G1 pre-barrier load");
+            _igvn.replace_node(n, _igvn.zerocon(n->bottom_type()->basic_type()));
           } else {
             eliminate_card_mark(n);
           }

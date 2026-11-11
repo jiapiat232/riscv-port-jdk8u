@@ -433,9 +433,14 @@ void G1PostBarrierStub::emit_code(LIR_Assembler* ce) {
   assert(addr()->is_register(), "Precondition.");
   assert(new_val()->is_register(), "Precondition.");
   Register new_val_reg = new_val()->as_register();
+  Register addr_reg = addr()->as_pointer_register();
   __ beqz(new_val_reg, _continuation, /* is_far */ true);
-  ce->store_parameter(addr()->as_pointer_register(), 0);
-  __ far_call(RuntimeAddress(Runtime1::entry_for(Runtime1::g1_post_barrier_slow_id)));
+  __ srli(t0, addr_reg, CardTableModRefBS::card_shift);
+  __ load_byte_map_base(t1);
+  __ add(t0, t0, t1);
+  __ lb(t1, Address(t0, 0));
+  __ bgez(t1, _continuation, /* is_far */ true);
+  __ sb(zr, Address(t0, 0));
   __ j(_continuation);
 }
 

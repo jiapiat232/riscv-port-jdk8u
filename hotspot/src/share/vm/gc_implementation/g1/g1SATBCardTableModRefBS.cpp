@@ -116,6 +116,7 @@ void G1SATBCardTableModRefBS::g1_mark_as_young(const MemRegion& mr) {
       *i = g1_young_gen;
     }
   }
+  OrderAccess::storestore();
 }
 
 #ifndef PRODUCT
@@ -178,21 +179,8 @@ G1SATBCardTableLoggingModRefBS::write_ref_field_work(void* field,
                                                      oop new_val,
                                                      bool release) {
   volatile jbyte* byte = byte_for(field);
-  if (*byte == g1_young_gen) {
-    return;
-  }
-  OrderAccess::storeload();
-  if (*byte != dirty_card) {
+  if (*byte == clean_card) {
     *byte = dirty_card;
-    Thread* thr = Thread::current();
-    if (thr->is_Java_thread()) {
-      JavaThread* jt = (JavaThread*)thr;
-      jt->dirty_card_queue().enqueue(byte);
-    } else {
-      MutexLockerEx x(Shared_DirtyCardQ_lock,
-                      Mutex::_no_safepoint_check_flag);
-      _dcqs.shared_dirty_card_queue()->enqueue(byte);
-    }
   }
 }
 
@@ -215,42 +203,15 @@ void
 G1SATBCardTableLoggingModRefBS::invalidate(MemRegion mr, bool whole_heap) {
   volatile jbyte* byte = byte_for(mr.start());
   jbyte* last_byte = byte_for(mr.last());
-  Thread* thr = Thread::current();
   if (whole_heap) {
     while (byte <= last_byte) {
       *byte = dirty_card;
       byte++;
     }
   } else {
-    // skip all consecutive young cards
-    for (; byte <= last_byte && *byte == g1_young_gen; byte++);
-
-    if (byte <= last_byte) {
-      OrderAccess::storeload();
-      // Enqueue if necessary.
-      if (thr->is_Java_thread()) {
-        JavaThread* jt = (JavaThread*)thr;
-        for (; byte <= last_byte; byte++) {
-          if (*byte == g1_young_gen) {
-            continue;
-          }
-          if (*byte != dirty_card) {
-            *byte = dirty_card;
-            jt->dirty_card_queue().enqueue(byte);
-          }
-        }
-      } else {
-        MutexLockerEx x(Shared_DirtyCardQ_lock,
-                        Mutex::_no_safepoint_check_flag);
-        for (; byte <= last_byte; byte++) {
-          if (*byte == g1_young_gen) {
-            continue;
-          }
-          if (*byte != dirty_card) {
-            *byte = dirty_card;
-            _dcqs.shared_dirty_card_queue()->enqueue(byte);
-          }
-        }
+    for (; byte <= last_byte; byte++) {
+      if (*byte == clean_card) {
+        *byte = dirty_card;
       }
     }
   }

@@ -1156,6 +1156,7 @@ public:
       // We'll assert that the strong code root list and RSet is empty
       assert(hrrs->strong_code_roots_list_length() == 0, "sanity");
       assert(hrrs->occupied() == 0, "RSet should be empty");
+      _mr_bs->clear(MemRegion(r->bottom(), r->end()));
       return false;
     }
 
@@ -2273,6 +2274,78 @@ void G1CollectedHeap::check_gc_time_stamps() {
 }
 #endif // PRODUCT
 
+static volatile jint _dirty_card_scan_region_idx = 0;
+
+class G1ScanDirtyCardsRegionClosure : public HeapRegionClosure {
+  G1SATBCardTableModRefBS* _ct_bs;
+  CardTableEntryClosure* _cl;
+  uint _worker_i;
+  size_t _scanned_dirty_cards;
+
+public:
+  G1ScanDirtyCardsRegionClosure(G1SATBCardTableModRefBS* ct_bs,
+                                CardTableEntryClosure* cl,
+                                uint worker_i) :
+    _ct_bs(ct_bs), _cl(cl), _worker_i(worker_i), _scanned_dirty_cards(0) {}
+
+  size_t scanned_dirty_cards() const { return _scanned_dirty_cards; }
+
+  bool doHeapRegion(HeapRegion* r) {
+    if (r == NULL) {
+      return false;
+    }
+    jint idx = (jint)r->hrm_index();
+    while (true) {
+      jint cur_claimed = _dirty_card_scan_region_idx;
+      if (idx < cur_claimed) {
+        return false;
+      }
+      if (Atomic::cmpxchg(idx + 1, &_dirty_card_scan_region_idx, cur_claimed) == cur_claimed) {
+        break;
+      }
+    }
+    if (r->is_young()) {
+      return false;
+    }
+    const intptr_t clean_row = (intptr_t)-1;
+    jbyte* start_card = (jbyte*)_ct_bs->byte_for_const(r->bottom());
+    jbyte* end_card = (jbyte*)_ct_bs->byte_for_const(r->end() - 1) + 1;
+    if (r->in_collection_set() || r->is_free()) {
+      jbyte* cur = start_card;
+      while (cur < end_card) {
+        if (((uintptr_t)cur & (sizeof(intptr_t) - 1)) == 0 &&
+            (cur + sizeof(intptr_t) <= end_card)) {
+          if (*(intptr_t*)cur == clean_row) {
+            cur += sizeof(intptr_t);
+            continue;
+          }
+        }
+        if (*cur != CardTableModRefBS::clean_card_val()) {
+          *cur = CardTableModRefBS::clean_card_val();
+        }
+        cur++;
+      }
+      return false;
+    }
+    jbyte* cur = start_card;
+    while (cur < end_card) {
+      if (((uintptr_t)cur & (sizeof(intptr_t) - 1)) == 0 &&
+          (cur + sizeof(intptr_t) <= end_card)) {
+        if (*(intptr_t*)cur == clean_row) {
+          cur += sizeof(intptr_t);
+          continue;
+        }
+      }
+      if (*cur == CardTableModRefBS::dirty_card_val()) {
+        _cl->do_card_ptr(cur, _worker_i);
+        _scanned_dirty_cards++;
+      }
+      cur++;
+    }
+    return false;
+  }
+};
+
 void G1CollectedHeap::iterate_dirty_card_closure(CardTableEntryClosure* cl,
                                                  DirtyCardQueue* into_cset_dcq,
                                                  bool concurrent,
@@ -2286,7 +2359,13 @@ void G1CollectedHeap::iterate_dirty_card_closure(CardTableEntryClosure* cl,
   while (dcqs.apply_closure_to_completed_buffer(cl, worker_i, 0, true)) {
     n_completed_buffers++;
   }
-  g1_policy()->phase_times()->record_thread_work_item(G1GCPhaseTimes::UpdateRS, worker_i, n_completed_buffers);
+
+  // JEP 522: Direct parallel scan of the card table per non-young region.
+  G1ScanDirtyCardsRegionClosure scan_cl(g1_barrier_set(), cl, worker_i);
+  heap_region_iterate(&scan_cl);
+
+  g1_policy()->phase_times()->record_thread_work_item(G1GCPhaseTimes::UpdateRS, worker_i,
+                                                      n_completed_buffers + scan_cl.scanned_dirty_cards());
   assert(!dcqs.completed_buffers_exist_dirty(), "Completed buffers exist!");
 }
 
@@ -5931,6 +6010,7 @@ void G1CollectedHeap::free_region(HeapRegion* hr,
   // (since we don't refine cards in young regions).
   if (!hr->is_young()) {
     _cg1r->hot_card_cache()->reset_card_counts(hr);
+    g1_barrier_set()->clear(MemRegion(hr->bottom(), hr->end()));
   }
   hr->hr_clear(par, true /* clear_space */, locked /* locked */);
   free_list->add_ordered(hr);
@@ -6717,6 +6797,9 @@ void G1CollectedHeap::rebuild_region_sets(bool free_list_only) {
 }
 
 void G1CollectedHeap::set_refine_cte_cl_concurrency(bool concurrent) {
+  if (!concurrent) {
+    _dirty_card_scan_region_idx = 0;
+  }
   _refine_cte_cl->set_concurrent(concurrent);
 }
 

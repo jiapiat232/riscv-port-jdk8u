@@ -1161,17 +1161,6 @@ OopMapSet* Runtime1::generate_code_for(StubID id, StubAssembler* sasm) {
         assert(sizeof(*ct->byte_map_base) == sizeof(jbyte), "adjust this code");
 
         Label done;
-        Label runtime;
-
-        // At this point we know new_value is non-NULL and the new_value crosses regions.
-        // Must check to see if card is already dirty
-
-        const Register thread = xthread;
-
-        Address queue_index(thread, in_bytes(JavaThread::dirty_card_queue_offset() +
-                                             PtrQueue::byte_offset_of_index()));
-        Address buffer(thread, in_bytes(JavaThread::dirty_card_queue_offset() +
-                                        PtrQueue::byte_offset_of_buf()));
 
         const Register card_offset = t1;
         // RA is free here (saved in StubFrame), so we can use it to hold byte_map_base.
@@ -1183,42 +1172,12 @@ OopMapSet* Runtime1::generate_code_for(StubID id, StubAssembler* sasm) {
         __ srli(card_offset, card_offset, CardTableModRefBS::card_shift);
         __ load_byte_map_base(byte_map_base);
         __ add(card_offset, byte_map_base, card_offset);
-        __ lbu(t0, Address(card_offset, 0));
-        __ addi(t0, t0, -(int)G1SATBCardTableModRefBS::g1_young_card_val());
-        __ beqz(t0, done);
+        __ lb(t0, Address(card_offset, 0));
+        __ bgez(t0, done);
 
         assert((int)CardTableModRefBS::dirty_card_val() == 0, "must be 0");
-
-        __ membar(MacroAssembler::StoreLoad);
-        __ lbu(t0, Address(card_offset, 0));
-        __ beqz(t0, done);
-
-        // storing region crossing non-NULL, card is clean.
-        // dirty card and log.
         __ sb(zr, Address(card_offset, 0));
 
-        // card_offset already holds card_addr (byte_map_base + (addr >> card_shift))
-        Register card_addr = card_offset;
-
-        __ ld(t0, queue_index);
-        __ beqz(t0, runtime);
-        __ subi(t0, t0, wordSize);
-        __ sd(t0, queue_index);
-
-        // Reuse RA to hold buffer_addr
-        const Register buffer_addr = ra;
-
-        __ ld(buffer_addr, buffer);
-        __ add(buffer_addr, buffer_addr, t0);
-        __ sd(card_addr, Address(buffer_addr, 0));
-        __ j(done);
-
-        __ bind(runtime);
-        // Save card_addr (in t1) across push_call_clobbered_registers or move it after
-        __ mv(ra, card_addr); // ra is not clobbered by push_call_clobbered_registers
-        __ push_call_clobbered_registers();
-        __ call_VM_leaf(CAST_FROM_FN_PTR(address, SharedRuntime::g1_wb_post), ra, thread);
-        __ pop_call_clobbered_registers();
         __ bind(done);
       }
       break;

@@ -456,6 +456,10 @@ bool HeapRegion::oops_on_card_seq_iterate_careful(MemRegion mr,
   assert(card_ptr != NULL, "pre-condition");
   G1CollectedHeap* g1h = G1CollectedHeap::heap();
 
+  if (is_young()) {
+    return true;
+  }
+
   // If we're within a stop-world GC, then we might look at a card in a
   // GC alloc region that extends onto a GC LAB, which may not be
   // parseable.  Stop such at the "scan_top" of the region.
@@ -465,24 +469,19 @@ bool HeapRegion::oops_on_card_seq_iterate_careful(MemRegion mr,
     mr = mr.intersection(used_region());
   }
   if (mr.is_empty()) {
-    return true;
-  }
-
-  // The intersection of the incoming mr (for the card) and the
-  // allocated part of the region is non-empty. This implies that
-  // we have actually allocated into this region. The code in
-  // G1CollectedHeap.cpp that allocates a new region sets the
-  // is_young tag on the region before allocating. Thus we
-  // safely know if this region is young.
-  if (is_young()) {
+    if (g1h->is_gc_active()) {
+      *card_ptr = CardTableModRefBS::clean_card_val();
+    }
     return true;
   }
 
   // We can only clean the card here, after we make the decision that
   // the card is not young.
   *card_ptr = CardTableModRefBS::clean_card_val();
-  // We must complete this write before we do any of the reads below.
-  OrderAccess::storeload();
+  if (!g1h->is_gc_active()) {
+    // We must complete this write before we do any of the reads below.
+    OrderAccess::storeload();
+  }
 
   // Special handling for humongous regions.
   if (isHumongous()) {
