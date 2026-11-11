@@ -44,7 +44,9 @@
 #include "runtime/stubRoutines.hpp"
 #include "runtime/thread.hpp"
 #ifdef COMPILER2
+#include "vmreg_riscv.inline.hpp"
 #include "opto/compile.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/subnode.hpp"
 #endif
 
@@ -1777,6 +1779,219 @@ void MacroAssembler::g1_write_barrier_post(Register store_addr,
 
   bind(done);
 }
+
+#ifdef COMPILER2
+
+// JEP 475: Saves and restores only the registers proven live at a C2 G1 pre-barrier
+// slow-path stub across SharedRuntime::g1_wb_pre.
+class SaveLiveRegisters {
+private:
+  MacroAssembler* const _masm;
+  RegSet                _gp_regs;
+  uint32_t              _fp_regs_bitset;
+  uint32_t              _vp_regs_bitset;
+  int                   _fp_count;
+  int                   _fp_frame_bytes;
+
+public:
+  SaveLiveRegisters(MacroAssembler* masm, G1PreBarrierStubC2* stub)
+    : _masm(masm),
+      _gp_regs(),
+      _fp_regs_bitset(0),
+      _vp_regs_bitset(0),
+      _fp_count(0),
+      _fp_frame_bytes(0) {
+    RegMask rm = stub->preserve_set();
+    while (rm.is_NotEmpty()) {
+      const OptoReg::Name opto_reg = rm.find_first_elem();
+      rm.Remove(opto_reg);
+      if (OptoReg::is_reg(opto_reg)) {
+        const VMReg vm_reg = OptoReg::as_VMReg(opto_reg);
+        if (vm_reg->is_Register()) {
+          _gp_regs += RegSet::of(vm_reg->as_Register());
+        } else if (vm_reg->is_FloatRegister()) {
+          const VMReg fp_base = OptoReg::as_VMReg(OptoReg::Name(opto_reg & ~1));
+          _fp_regs_bitset |= (1U << fp_base->as_FloatRegister()->encoding());
+        } else if (vm_reg->is_VectorRegister()) {
+          const VMReg vp_base = OptoReg::as_VMReg(OptoReg::Name(opto_reg & ~(VectorRegisterImpl::max_slots_per_register - 1)));
+          _vp_regs_bitset |= (1U << vp_base->as_VectorRegister()->encoding());
+        }
+      }
+    }
+
+    // Remove RISC-V C-ABI callee-saved and fixed registers; keep ra if live.
+    _gp_regs = _gp_regs - (RegSet::range(x18, x27) + RegSet::of(zr) + RegSet::range(x2, x5) + RegSet::range(x8, x9));
+
+    // Only save C-ABI caller-saved FP registers: f0..f7, f10..f17, f28..f31.
+    const uint32_t caller_saved_fp_mask = 0xF003FCFFU;
+    _fp_regs_bitset &= caller_saved_fp_mask;
+
+    if (_gp_regs.bits() != 0) {
+      _masm->push_reg(_gp_regs, sp);
+    }
+
+    if (_fp_regs_bitset != 0) {
+      for (int i = 0; i < 32; i++) {
+        if ((_fp_regs_bitset & (1U << i)) != 0) {
+          _fp_count++;
+        }
+      }
+      _fp_frame_bytes = align_size_up(_fp_count * wordSize, 16);
+      _masm->subi(sp, sp, _fp_frame_bytes);
+      int slot = 0;
+      for (int i = 0; i < 32; i++) {
+        if ((_fp_regs_bitset & (1U << i)) != 0) {
+          _masm->fsd(as_FloatRegister(i), Address(sp, (slot++) * wordSize));
+        }
+      }
+    }
+
+    if (_vp_regs_bitset != 0) {
+      _masm->csrr(t0, CSR_VLENB);
+      for (int i = 0; i < 32; i++) {
+        if ((_vp_regs_bitset & (1U << i)) != 0) {
+          _masm->sub(sp, sp, t0);
+          _masm->vs1r_v(as_VectorRegister(i), sp);
+        }
+      }
+    }
+  }
+
+  ~SaveLiveRegisters() {
+    if (_vp_regs_bitset != 0) {
+      _masm->csrr(t0, CSR_VLENB);
+      for (int i = 31; i >= 0; i--) {
+        if ((_vp_regs_bitset & (1U << i)) != 0) {
+          _masm->vl1r_v(as_VectorRegister(i), sp);
+          _masm->add(sp, sp, t0);
+        }
+      }
+    }
+
+    if (_fp_regs_bitset != 0) {
+      int slot = 0;
+      for (int i = 0; i < 32; i++) {
+        if ((_fp_regs_bitset & (1U << i)) != 0) {
+          _masm->fld(as_FloatRegister(i), Address(sp, (slot++) * wordSize));
+        }
+      }
+      _masm->addi(sp, sp, _fp_frame_bytes);
+    }
+
+    if (_gp_regs.bits() != 0) {
+      _masm->pop_reg(_gp_regs, sp);
+    }
+  }
+};
+
+void MacroAssembler::g1_write_barrier_pre_c2(Register obj,
+                                             Register pre_val,
+                                             Register thread,
+                                             Register tmp1,
+                                             Register tmp2,
+                                             G1PreBarrierStubC2* stub) {
+  assert(thread == xthread, "must be");
+  assert_different_registers(obj, pre_val, tmp1, tmp2);
+  assert(pre_val != noreg && tmp1 != noreg && tmp2 != noreg, "expecting a register");
+
+  stub->initialize_registers(obj, pre_val, thread, tmp1, tmp2);
+
+  Address in_progress(thread, in_bytes(JavaThread::satb_mark_queue_offset() +
+                                       PtrQueue::byte_offset_of_active()));
+  if (in_bytes(PtrQueue::byte_width_of_active()) == 4) {
+    lwu(tmp1, in_progress);
+  } else {
+    assert(in_bytes(PtrQueue::byte_width_of_active()) == 1, "Assumption");
+    lbu(tmp1, in_progress);
+  }
+  // Jump out-of-line to nmethod tail stub only when concurrent marking is active.
+  bnez(tmp1, *stub->entry(), /* is_far */ true);
+
+  bind(*stub->continuation());
+}
+
+void MacroAssembler::generate_c2_pre_barrier_stub(G1PreBarrierStubC2* stub) {
+  Label runtime;
+  Register obj     = stub->obj();
+  Register pre_val = stub->pre_val();
+  Register thread  = stub->thread();
+  Register tmp1    = stub->tmp1();
+  Register tmp2    = stub->tmp2();
+
+  Address index(thread, in_bytes(JavaThread::satb_mark_queue_offset() +
+                                 PtrQueue::byte_offset_of_index()));
+  Address buffer(thread, in_bytes(JavaThread::satb_mark_queue_offset() +
+                                  PtrQueue::byte_offset_of_buf()));
+
+  bind(*stub->entry());
+
+  if (obj != noreg) {
+    load_heap_oop(pre_val, Address(obj, 0));
+  }
+  beqz(pre_val, *stub->continuation(), /* is_far */ true);
+
+  ld(tmp1, index);
+  beqz(tmp1, runtime);
+  subi(tmp1, tmp1, wordSize);
+  sd(tmp1, index);
+  ld(tmp2, buffer);
+  add(tmp2, tmp2, tmp1);
+  sd(pre_val, Address(tmp2, 0));
+  j(*stub->continuation());
+
+  bind(runtime);
+  {
+    SaveLiveRegisters save_registers(this, stub);
+    if (c_rarg0 != pre_val) {
+      mv(c_rarg0, pre_val);
+    }
+    mv(c_rarg1, xthread);
+    call(CAST_FROM_FN_PTR(address, SharedRuntime::g1_wb_pre));
+  }
+  j(*stub->continuation());
+}
+
+void MacroAssembler::g1_write_barrier_post_c2(Register store_addr,
+                                              Register new_val,
+                                              Register thread,
+                                              Register tmp1,
+                                              Register tmp2,
+                                              bool new_val_may_be_null) {
+  assert(thread == xthread, "must be");
+  assert_different_registers(store_addr, new_val, thread, tmp1, tmp2, t0);
+  assert(store_addr != noreg && new_val != noreg && tmp1 != noreg &&
+         tmp2 != noreg, "expecting a register");
+
+  Label done;
+
+  // Does store cross heap regions?
+  xorr(tmp1, store_addr, new_val);
+  srli(tmp1, tmp1, HeapRegion::LogOfHRGrainBytes);
+  beqz(tmp1, done);
+
+  // Crosses regions, storing NULL? (Elided when G1C2BarrierPostNotNull is proven!)
+  if (new_val_may_be_null) {
+    beqz(new_val, done);
+  }
+
+  // JEP 522 + JEP 475: Unsynchronized fast card check and dirtying.
+  assert((int)CardTableModRefBS::clean_card_val() == -1, "must be -1");
+  assert((int)CardTableModRefBS::dirty_card_val() == 0, "must be 0");
+  assert((int)G1SATBCardTableModRefBS::g1_young_card_val() > 0, "must be > 0");
+
+  const Register card_addr = tmp1;
+  srli(card_addr, store_addr, CardTableModRefBS::card_shift);
+  load_byte_map_base(tmp2);
+  add(card_addr, card_addr, tmp2);
+  lb(tmp2, Address(card_addr, 0));
+  bgez(tmp2, done);
+
+  sb(zr, Address(card_addr, 0));
+
+  bind(done);
+}
+
+#endif // COMPILER2
 #endif
 
 // -------------------------------------------------------------

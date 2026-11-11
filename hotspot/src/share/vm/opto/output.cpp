@@ -33,6 +33,7 @@
 #include "memory/allocation.inline.hpp"
 #include "opto/callnode.hpp"
 #include "opto/cfgnode.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/locknode.hpp"
 #include "opto/machnode.hpp"
 #include "opto/output.hpp"
@@ -151,6 +152,10 @@ void Compile::Output() {
 
   if (failing()) {
     return;
+  }
+
+  if (UseG1GC) {
+    G1BarrierSetC2::late_barrier_analysis();
   }
 
   BuildOopMaps();
@@ -1144,6 +1149,9 @@ CodeBuffer* Compile::init_buffer(uint* blk_starts) {
   int deopt_handler_req     = HandlerImpl::size_deopt_handler()     + MAX_stubs_size; // add marginal slop for handler
   stub_req += MAX_stubs_size;   // ensure per-stub margin
   code_req += MAX_inst_size;    // ensure per-instruction margin
+  if (UseG1GC) {
+    code_req += G1BarrierSetC2::estimate_stub_size();
+  }
 
   if (StressCodeBuffers)
     code_req = const_req = stub_req = exception_handler_req = deopt_handler_req = 0x10;  // force expansion
@@ -1639,6 +1647,13 @@ void Compile::fill_buffer(CodeBuffer* cb, uint* blk_starts) {
   Scheduling::increment_method_size(cb->insts_size());
 #endif
 
+  if (UseG1GC) {
+    G1BarrierSetC2::emit_stubs(*cb);
+    if (failing()) {
+      return;
+    }
+  }
+
   // ------------------
   // Fill in exception table entries.
   FillExceptionTables(inct_cnt, call_returns, inct_starts, blk_labels);
@@ -1774,6 +1789,8 @@ void Compile::FillExceptionTables(uint cnt, uint *call_returns, uint *inct_start
 
     // Handle implicit null exception table updates
     if (n->is_MachNullCheck()) {
+      assert(n->in(1)->as_Mach()->barrier_data() == 0,
+             "Implicit null checks are not supported on memory accesses with late-expanded GC barriers");
       uint block_num = block->non_connector_successor(0)->_pre_order;
       _inc_table.append(inct_starts[inct_cnt++], blk_labels[block_num].loc_pos());
       continue;

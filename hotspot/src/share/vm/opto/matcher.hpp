@@ -402,6 +402,8 @@ public:
   // Is this branch offset small enough to be addressed by a short branch?
   bool is_short_branch_offset(int rule, int br_size, int offset);
 
+  static bool is_encode_and_store_pattern(const Node* n, const Node* m);
+
   // Optional scaling for the parameter to the ClearArray/CopyArray node.
   static const bool init_array_count_is_in_bytes;
 

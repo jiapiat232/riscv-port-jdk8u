@@ -975,9 +975,53 @@ bool unnecessary_release(const Node *barrier);
 
 // predicate controlling addressing modes
 bool size_fits_all_mem_uses(AddPNode* addp, int shift);
+
+#include "opto/g1BarrierSetC2.hpp"
 %}
 
 source %{
+
+#if INCLUDE_ALL_GCS
+static void write_barrier_pre(MacroAssembler* masm,
+                              const MachNode* node,
+                              Register obj,
+                              Register pre_val,
+                              Register tmp1,
+                              Register tmp2,
+                              RegSet preserve = RegSet(),
+                              RegSet no_preserve = RegSet()) {
+  if (!G1PreBarrierStubC2::needs_barrier(node)) {
+    return;
+  }
+  G1PreBarrierStubC2* const stub = G1PreBarrierStubC2::create(node);
+  uint32_t preserve_bits = preserve.bits();
+  for (int i = 0; i < RegisterImpl::number_of_registers; i++) {
+    if ((preserve_bits & (1U << i)) != 0) {
+      stub->preserve(as_Register(i));
+    }
+  }
+  uint32_t no_preserve_bits = no_preserve.bits();
+  for (int i = 0; i < RegisterImpl::number_of_registers; i++) {
+    if ((no_preserve_bits & (1U << i)) != 0) {
+      stub->dont_preserve(as_Register(i));
+    }
+  }
+  masm->g1_write_barrier_pre_c2(obj, pre_val, xthread, tmp1, tmp2, stub);
+}
+
+static void write_barrier_post(MacroAssembler* masm,
+                               const MachNode* node,
+                               Register store_addr,
+                               Register new_val,
+                               Register tmp1,
+                               Register tmp2) {
+  if (!G1PreBarrierStubC2::needs_post_barrier(node)) {
+    return;
+  }
+  bool new_val_may_be_null = G1PreBarrierStubC2::post_new_val_may_be_null(node);
+  masm->g1_write_barrier_post_c2(store_addr, new_val, xthread, tmp1, tmp2, new_val_may_be_null);
+}
+#endif // INCLUDE_ALL_GCS
 
 // Derived RegMask with conditionally allocatable registers
 RegMask _ANY_REG_mask;
@@ -4423,6 +4467,7 @@ instruct loadRange(iRegINoSp dst, memory mem)
 // Load Pointer
 instruct loadP(iRegPNoSp dst, memory mem)
 %{
+  predicate(n->as_Load()->barrier_data() == 0);
   match(Set dst (LoadP mem));
 
   ins_cost(LOAD_COST);
@@ -4439,6 +4484,7 @@ instruct loadP(iRegPNoSp dst, memory mem)
 // Load Compressed Pointer
 instruct loadN(iRegNNoSp dst, memory mem)
 %{
+  predicate(n->as_Load()->barrier_data() == 0);
   match(Set dst (LoadN mem));
 
   ins_cost(LOAD_COST);
@@ -4456,7 +4502,8 @@ instruct loadN2P_unscaled(iRegPNoSp dst, memory mem)
 %{
   predicate(Universe::narrow_oop_base() == NULL &&
             Universe::narrow_oop_shift() == 0 &&
-            n->in(1)->as_Load()->is_unordered());
+            n->in(1)->as_Load()->is_unordered() &&
+            n->in(1)->as_Load()->barrier_data() == 0);
   match(Set dst (DecodeN (LoadN mem)));
 
   ins_cost(LOAD_COST);
@@ -4865,6 +4912,7 @@ instruct storeimmL0(immL0 zero, memory mem)
 // Store Pointer
 instruct storeP(iRegP src, memory mem)
 %{
+  predicate(n->as_Store()->barrier_data() == 0);
   match(Set mem (StoreP mem src));
 
   ins_cost(STORE_COST);
@@ -4881,6 +4929,7 @@ instruct storeP(iRegP src, memory mem)
 // Store Pointer
 instruct storeimmP0(immP0 zero, memory mem)
 %{
+  predicate(n->as_Store()->barrier_data() == 0);
   match(Set mem (StoreP mem zero));
 
   ins_cost(STORE_COST);
@@ -4896,6 +4945,7 @@ instruct storeimmP0(immP0 zero, memory mem)
 // Store Compressed Pointer
 instruct storeN(iRegN src, memory mem)
 %{
+  predicate(n->as_Store()->barrier_data() == 0);
   match(Set mem (StoreN mem src));
 
   ins_cost(STORE_COST);
@@ -4911,6 +4961,7 @@ instruct storeN(iRegN src, memory mem)
 
 instruct storeImmN0(immN0 zero, memory mem)
 %{
+  predicate(n->as_Store()->barrier_data() == 0);
   match(Set mem (StoreN mem zero));
 
   ins_cost(STORE_COST);
@@ -5116,7 +5167,7 @@ instruct compareAndSwapL(iRegINoSp res, indirect mem, iRegL oldval, iRegL newval
 
 instruct compareAndSwapP(iRegINoSp res, indirect mem, iRegP oldval, iRegP newval)
 %{
-
+  predicate(n->as_LoadStore()->barrier_data() == 0);
   match(Set res (CompareAndSwapP mem (Binary oldval newval)));
 
   ins_cost(2 * VOLATILE_REF_COST);
@@ -5133,6 +5184,7 @@ instruct compareAndSwapP(iRegINoSp res, indirect mem, iRegP oldval, iRegP newval
 
 instruct compareAndSwapN(iRegINoSp res, indirect mem, iRegN oldval, iRegN newval)
 %{
+  predicate(n->as_LoadStore()->barrier_data() == 0);
   match(Set res (CompareAndSwapN mem (Binary oldval newval)));
 
   ins_cost(2 * VOLATILE_REF_COST);
@@ -5190,7 +5242,7 @@ instruct compareAndSwapLAcq(iRegINoSp res, indirect mem, iRegL oldval, iRegL new
 
 instruct compareAndSwapPAcq(iRegINoSp res, indirect mem, iRegP oldval, iRegP newval)
 %{
-  predicate(needs_acquiring_load_reserved(n));
+  predicate(needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() == 0);
 
   match(Set res (CompareAndSwapP mem (Binary oldval newval)));
 
@@ -5208,7 +5260,7 @@ instruct compareAndSwapPAcq(iRegINoSp res, indirect mem, iRegP oldval, iRegP new
 
 instruct compareAndSwapNAcq(iRegINoSp res, indirect mem, iRegN oldval, iRegN newval)
 %{
-  predicate(needs_acquiring_load_reserved(n));
+  predicate(needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() == 0);
 
   match(Set res (CompareAndSwapN mem (Binary oldval newval)));
 
@@ -5308,8 +5360,9 @@ instruct get_and_setL(indirect mem, iRegL newv, iRegLNoSp prev)
   ins_pipe(pipe_serial);
 %}
 
-instruct get_and_setN(indirect mem, iRegN newv, iRegINoSp prev)
+instruct get_and_setN(indirect mem, iRegN newv, iRegNNoSp prev)
 %{
+  predicate(n->as_LoadStore()->barrier_data() == 0);
   match(Set prev (GetAndSetN mem newv));
 
   ins_cost(2 * VOLATILE_REF_COST);
@@ -5325,6 +5378,7 @@ instruct get_and_setN(indirect mem, iRegN newv, iRegINoSp prev)
 
 instruct get_and_setP(indirect mem, iRegP newv, iRegPNoSp prev)
 %{
+  predicate(n->as_LoadStore()->barrier_data() == 0);
   match(Set prev (GetAndSetP mem newv));
 
   ins_cost(2 * VOLATILE_REF_COST);
@@ -5372,9 +5426,9 @@ instruct get_and_setLAcq(indirect mem, iRegL newv, iRegLNoSp prev)
   ins_pipe(pipe_serial);
 %}
 
-instruct get_and_setNAcq(indirect mem, iRegN newv, iRegINoSp prev)
+instruct get_and_setNAcq(indirect mem, iRegN newv, iRegNNoSp prev)
 %{
-  predicate(needs_acquiring_load_reserved(n));
+  predicate(needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() == 0);
 
   match(Set prev (GetAndSetN mem newv));
 
@@ -5391,7 +5445,7 @@ instruct get_and_setNAcq(indirect mem, iRegN newv, iRegINoSp prev)
 
 instruct get_and_setPAcq(indirect mem, iRegP newv, iRegPNoSp prev)
 %{
-  predicate(needs_acquiring_load_reserved(n));
+  predicate(needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() == 0);
 
   match(Set prev (GetAndSetP mem newv));
 
@@ -10018,6 +10072,428 @@ instruct ShouldNotReachHere() %{
   %}
 
   ins_pipe(pipe_class_default);
+%}
+
+
+// ============================================================================
+// JEP 475: Late Barrier Expansion for G1 — RISC-V C2 Machine Instructions
+// ============================================================================
+
+instruct g1StoreP(indirect mem, iRegP src, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Store()->barrier_data() != 0);
+  match(Set mem (StoreP mem src));
+  effect(TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(STORE_COST);
+  format %{ "sd  $src, $mem\t# ptr (G1 late barrier), #@g1StoreP" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    Register src_reg = as_Register($src$$reg);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, src_reg) /* preserve */);
+    __ sd(src_reg, Address(mem_reg, 0));
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       src_reg         /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(istore_reg_mem);
+%}
+
+instruct g1StoreImmP0(indirect mem, immP0 zero, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Store()->barrier_data() != 0);
+  match(Set mem (StoreP mem zero));
+  effect(TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(STORE_COST);
+  format %{ "sd  zr, $mem\t# ptr NULL (G1 late barrier), #@g1StoreImmP0" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    assert((barrier_data() & G1C2BarrierPost) == 0, "null store needs no post-barrier");
+    Register mem_reg = as_Register($mem$$base);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg) /* preserve */);
+    __ sd(zr, Address(mem_reg, 0));
+  %}
+  ins_pipe(istore_mem);
+%}
+
+instruct g1StoreN(indirect mem, iRegN src, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Store()->barrier_data() != 0);
+  match(Set mem (StoreN mem src));
+  effect(TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(STORE_COST);
+  format %{ "sw  $src, $mem\t# compressed ptr (G1 late barrier), #@g1StoreN" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    Register src_reg = as_Register($src$$reg);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, src_reg) /* preserve */);
+    __ sw(src_reg, Address(mem_reg, 0));
+    if ((barrier_data() & G1C2BarrierPost) != 0) {
+      if ((barrier_data() & G1C2BarrierPostNotNull) == 0) {
+        __ decode_heap_oop($tmp1$$Register, src_reg);
+      } else {
+        __ decode_heap_oop_not_null($tmp1$$Register, src_reg);
+      }
+    }
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       $tmp1$$Register /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(istore_reg_mem);
+%}
+
+instruct g1StoreImmN0(indirect mem, immN0 zero, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Store()->barrier_data() != 0);
+  match(Set mem (StoreN mem zero));
+  effect(TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(STORE_COST);
+  format %{ "sw  zr, $mem\t# compressed ptr NULL (G1 late barrier), #@g1StoreImmN0" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    assert((barrier_data() & G1C2BarrierPost) == 0, "null store needs no post-barrier");
+    Register mem_reg = as_Register($mem$$base);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg) /* preserve */);
+    __ sw(zr, Address(mem_reg, 0));
+  %}
+  ins_pipe(istore_reg_mem);
+%}
+
+instruct g1EncodePAndStoreN(indirect mem, iRegP src, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Store()->barrier_data() != 0);
+  match(Set mem (StoreN mem (EncodeP src)));
+  effect(TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(STORE_COST);
+  format %{ "encode_heap_oop $tmp1, $src\n\t"
+            "sw  $tmp1, $mem\t# compressed ptr (G1 late barrier), #@g1EncodePAndStoreN" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    Register src_reg = as_Register($src$$reg);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, src_reg) /* preserve */);
+    if ((barrier_data() & G1C2BarrierPostNotNull) == 0) {
+      __ encode_heap_oop($tmp1$$Register, src_reg);
+    } else {
+      __ encode_heap_oop_not_null($tmp1$$Register, src_reg);
+    }
+    __ sw($tmp1$$Register, Address(mem_reg, 0));
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       src_reg         /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(istore_reg_mem);
+%}
+
+instruct g1CompareAndSwapP(iRegINoSp res, indirect mem, iRegP oldval, iRegP newval, iRegPNoSp tmp1, iRegPNoSp tmp2, rFlagsReg cr)
+%{
+  predicate(UseG1GC && !needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set res (CompareAndSwapP mem (Binary oldval newval)));
+  effect(TEMP res, TEMP tmp1, TEMP tmp2, KILL cr);
+  ins_cost(2 * VOLATILE_REF_COST);
+  format %{ "cmpxchg $mem, $oldval, $newval\t# (ptr G1 late barrier), #@g1CompareAndSwapP" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers($oldval$$Register, mem_reg);
+    assert_different_registers($newval$$Register, mem_reg);
+    write_barrier_pre(&_masm, this,
+                      noreg             /* obj */,
+                      $oldval$$Register /* pre_val */,
+                      $tmp1$$Register   /* tmp1 */,
+                      $tmp2$$Register   /* tmp2 */,
+                      RegSet::of(mem_reg, $oldval$$Register, $newval$$Register) /* preserve */,
+                      RegSet::of($res$$Register) /* no_preserve */);
+    __ cmpxchg(mem_reg, $oldval$$Register, $newval$$Register, Assembler::int64,
+               /*acquire*/ Assembler::relaxed, /*release*/ Assembler::rl, $res$$Register,
+               /*result as bool*/ true);
+    write_barrier_post(&_masm, this,
+                       mem_reg           /* store_addr */,
+                       $newval$$Register /* new_val */,
+                       $tmp1$$Register   /* tmp1 */,
+                       $tmp2$$Register   /* tmp2 */);
+  %}
+  ins_pipe(pipe_slow);
+%}
+
+instruct g1CompareAndSwapPAcq(iRegINoSp res, indirect mem, iRegP oldval, iRegP newval, iRegPNoSp tmp1, iRegPNoSp tmp2, rFlagsReg cr)
+%{
+  predicate(UseG1GC && needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set res (CompareAndSwapP mem (Binary oldval newval)));
+  effect(TEMP res, TEMP tmp1, TEMP tmp2, KILL cr);
+  ins_cost(VOLATILE_REF_COST);
+  format %{ "cmpxchg_acq $mem, $oldval, $newval\t# (ptr G1 late barrier), #@g1CompareAndSwapPAcq" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers($oldval$$Register, mem_reg);
+    assert_different_registers($newval$$Register, mem_reg);
+    write_barrier_pre(&_masm, this,
+                      noreg             /* obj */,
+                      $oldval$$Register /* pre_val */,
+                      $tmp1$$Register   /* tmp1 */,
+                      $tmp2$$Register   /* tmp2 */,
+                      RegSet::of(mem_reg, $oldval$$Register, $newval$$Register) /* preserve */,
+                      RegSet::of($res$$Register) /* no_preserve */);
+    __ cmpxchg(mem_reg, $oldval$$Register, $newval$$Register, Assembler::int64,
+               /*acquire*/ Assembler::aq, /*release*/ Assembler::rl, $res$$Register,
+               /*result as bool*/ true);
+    write_barrier_post(&_masm, this,
+                       mem_reg           /* store_addr */,
+                       $newval$$Register /* new_val */,
+                       $tmp1$$Register   /* tmp1 */,
+                       $tmp2$$Register   /* tmp2 */);
+  %}
+  ins_pipe(pipe_slow);
+%}
+
+instruct g1CompareAndSwapN(iRegINoSp res, indirect mem, iRegN oldval, iRegN newval, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && !needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set res (CompareAndSwapN mem (Binary oldval newval)));
+  effect(TEMP res, TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(2 * VOLATILE_REF_COST);
+  format %{ "cmpxchg $mem, $oldval, $newval\t# (narrow oop G1 late barrier), #@g1CompareAndSwapN" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers($oldval$$Register, mem_reg);
+    assert_different_registers($newval$$Register, mem_reg);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, $oldval$$Register, $newval$$Register) /* preserve */,
+                      RegSet::of($res$$Register) /* no_preserve */);
+    __ cmpxchg(mem_reg, $oldval$$Register, $newval$$Register, Assembler::uint32,
+               /*acquire*/ Assembler::relaxed, /*release*/ Assembler::rl, $res$$Register,
+               /*result as bool*/ true);
+    __ decode_heap_oop($tmp1$$Register, $newval$$Register);
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       $tmp1$$Register /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(pipe_slow);
+%}
+
+instruct g1CompareAndSwapNAcq(iRegINoSp res, indirect mem, iRegN oldval, iRegN newval, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set res (CompareAndSwapN mem (Binary oldval newval)));
+  effect(TEMP res, TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(VOLATILE_REF_COST);
+  format %{ "cmpxchg_acq $mem, $oldval, $newval\t# (narrow oop G1 late barrier), #@g1CompareAndSwapNAcq" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers($oldval$$Register, mem_reg);
+    assert_different_registers($newval$$Register, mem_reg);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, $oldval$$Register, $newval$$Register) /* preserve */,
+                      RegSet::of($res$$Register) /* no_preserve */);
+    __ cmpxchg(mem_reg, $oldval$$Register, $newval$$Register, Assembler::uint32,
+               /*acquire*/ Assembler::aq, /*release*/ Assembler::rl, $res$$Register,
+               /*result as bool*/ true);
+    __ decode_heap_oop($tmp1$$Register, $newval$$Register);
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       $tmp1$$Register /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(pipe_slow);
+%}
+
+instruct g1GetAndSetP(indirect mem, iRegP newval, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp preval, rFlagsReg cr)
+%{
+  predicate(UseG1GC && !needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set preval (GetAndSetP mem newval));
+  effect(TEMP preval, TEMP tmp1, TEMP tmp2, KILL cr);
+  ins_cost(2 * VOLATILE_REF_COST);
+  format %{ "atomic_xchg  $preval, $newval, [$mem]\t#@g1GetAndSetP" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers(mem_reg, $newval$$Register);
+    write_barrier_pre(&_masm, this,
+                      mem_reg           /* obj */,
+                      $preval$$Register /* pre_val */,
+                      $tmp1$$Register   /* tmp1 */,
+                      $tmp2$$Register   /* tmp2 */,
+                      RegSet::of(mem_reg, $preval$$Register, $newval$$Register) /* preserve */);
+    __ atomic_xchg($preval$$Register, $newval$$Register, mem_reg);
+    write_barrier_post(&_masm, this,
+                       mem_reg           /* store_addr */,
+                       $newval$$Register /* new_val */,
+                       $tmp1$$Register   /* tmp1 */,
+                       $tmp2$$Register   /* tmp2 */);
+  %}
+  ins_pipe(pipe_serial);
+%}
+
+instruct g1GetAndSetPAcq(indirect mem, iRegP newval, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp preval, rFlagsReg cr)
+%{
+  predicate(UseG1GC && needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set preval (GetAndSetP mem newval));
+  effect(TEMP preval, TEMP tmp1, TEMP tmp2, KILL cr);
+  ins_cost(VOLATILE_REF_COST);
+  format %{ "atomic_xchg_acq  $preval, $newval, [$mem]\t#@g1GetAndSetPAcq" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers(mem_reg, $newval$$Register);
+    write_barrier_pre(&_masm, this,
+                      mem_reg           /* obj */,
+                      $preval$$Register /* pre_val */,
+                      $tmp1$$Register   /* tmp1 */,
+                      $tmp2$$Register   /* tmp2 */,
+                      RegSet::of(mem_reg, $preval$$Register, $newval$$Register) /* preserve */);
+    __ atomic_xchgal($preval$$Register, $newval$$Register, mem_reg);
+    write_barrier_post(&_masm, this,
+                       mem_reg           /* store_addr */,
+                       $newval$$Register /* new_val */,
+                       $tmp1$$Register   /* tmp1 */,
+                       $tmp2$$Register   /* tmp2 */);
+  %}
+  ins_pipe(pipe_serial);
+%}
+
+instruct g1GetAndSetN(indirect mem, iRegN newval, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, iRegNNoSp preval, rFlagsReg cr)
+%{
+  predicate(UseG1GC && !needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set preval (GetAndSetN mem newval));
+  effect(TEMP preval, TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(2 * VOLATILE_REF_COST);
+  format %{ "atomic_xchgwu $preval, $newval, [$mem]\t#@g1GetAndSetN" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers(mem_reg, $newval$$Register);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, $preval$$Register, $newval$$Register) /* preserve */);
+    __ atomic_xchgwu($preval$$Register, $newval$$Register, mem_reg);
+    __ decode_heap_oop($tmp1$$Register, $newval$$Register);
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       $tmp1$$Register /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(pipe_serial);
+%}
+
+instruct g1GetAndSetNAcq(indirect mem, iRegN newval, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, iRegNNoSp preval, rFlagsReg cr)
+%{
+  predicate(UseG1GC && needs_acquiring_load_reserved(n) && n->as_LoadStore()->barrier_data() != 0);
+  match(Set preval (GetAndSetN mem newval));
+  effect(TEMP preval, TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(VOLATILE_REF_COST);
+  format %{ "atomic_xchgwu_acq $preval, $newval, [$mem]\t#@g1GetAndSetNAcq" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    assert_different_registers(mem_reg, $newval$$Register);
+    write_barrier_pre(&_masm, this,
+                      mem_reg         /* obj */,
+                      $tmp1$$Register /* pre_val */,
+                      $tmp2$$Register /* tmp1 */,
+                      $tmp3$$Register /* tmp2 */,
+                      RegSet::of(mem_reg, $preval$$Register, $newval$$Register) /* preserve */);
+    __ atomic_xchgalwu($preval$$Register, $newval$$Register, mem_reg);
+    __ decode_heap_oop($tmp1$$Register, $newval$$Register);
+    write_barrier_post(&_masm, this,
+                       mem_reg         /* store_addr */,
+                       $tmp1$$Register /* new_val */,
+                       $tmp2$$Register /* tmp1 */,
+                       $tmp3$$Register /* tmp2 */);
+  %}
+  ins_pipe(pipe_serial);
+%}
+
+instruct g1LoadP(iRegPNoSp dst, indirect mem, iRegPNoSp tmp1, iRegPNoSp tmp2, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Load()->barrier_data() != 0);
+  match(Set dst (LoadP mem));
+  effect(TEMP dst, TEMP tmp1, TEMP tmp2, KILL cr);
+  ins_cost(LOAD_COST + BRANCH_COST);
+  format %{ "ld  $dst, $mem\t# ptr (G1 Reference.get late barrier), #@g1LoadP" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    __ ld($dst$$Register, Address(mem_reg, 0));
+    write_barrier_pre(&_masm, this,
+                      noreg           /* obj */,
+                      $dst$$Register  /* pre_val */,
+                      $tmp1$$Register /* tmp1 */,
+                      $tmp2$$Register /* tmp2 */);
+  %}
+  ins_pipe(iload_reg_mem);
+%}
+
+instruct g1LoadN(iRegNNoSp dst, indirect mem, iRegPNoSp tmp1, iRegPNoSp tmp2, iRegPNoSp tmp3, rFlagsReg cr)
+%{
+  predicate(UseG1GC && n->as_Load()->barrier_data() != 0);
+  match(Set dst (LoadN mem));
+  effect(TEMP dst, TEMP tmp1, TEMP tmp2, TEMP tmp3, KILL cr);
+  ins_cost(LOAD_COST + BRANCH_COST);
+  format %{ "lwu  $dst, $mem\t# compressed ptr (G1 Reference.get late barrier), #@g1LoadN" %}
+  ins_encode %{
+    guarantee($mem$$disp == 0, "impossible encoding");
+    Register mem_reg = as_Register($mem$$base);
+    __ lwu($dst$$Register, Address(mem_reg, 0));
+    if ((barrier_data() & G1C2BarrierPre) != 0) {
+      __ decode_heap_oop($tmp1$$Register, $dst$$Register);
+      write_barrier_pre(&_masm, this,
+                        noreg           /* obj */,
+                        $tmp1$$Register /* pre_val */,
+                        $tmp2$$Register /* tmp1 */,
+                        $tmp3$$Register /* tmp2 */);
+    }
+  %}
+  ins_pipe(iload_reg_mem);
 %}
 
 

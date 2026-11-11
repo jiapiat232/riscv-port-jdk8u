@@ -24,6 +24,7 @@
 
 #include "precompiled.hpp"
 #include "gc_interface/collectedHeap.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/machnode.hpp"
 #include "opto/regalloc.hpp"
 
@@ -171,6 +172,7 @@ uint MachNode::cmp( const Node &node ) const {
   uint no = num_opnds();
   if( no != n.num_opnds() ) return 0;
   if( rule() != n.rule() ) return 0;
+  if( _barrier != n._barrier ) return 0;
   for( uint i=0; i<no; i++ )    // All operands must match
     if( !_opnds[i]->cmp( *n._opnds[i] ) )
       return 0;                 // mis-matched operands
@@ -480,6 +482,11 @@ void MachNode::dump_spec(outputStream *st) const {
     Compile* C = Compile::current();
     if( C->alias_type(t)->is_volatile() )
       st->print(" Volatile!");
+  }
+  if (UseG1GC && barrier_data() != 0) {
+    st->print(" barrier( ");
+    G1BarrierSetC2::dump_barrier_data(this, st);
+    st->print(")");
   }
 }
 

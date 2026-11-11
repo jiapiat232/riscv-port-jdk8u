@@ -33,6 +33,7 @@
 #include "opto/callGenerator.hpp"
 #include "opto/cfgnode.hpp"
 #include "opto/connode.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/idealKit.hpp"
 #include "opto/mathexactnode.hpp"
 #include "opto/mulnode.hpp"
@@ -3175,7 +3176,7 @@ bool LibraryCallKit::inline_unsafe_load_store(BasicType type, LoadStoreKind kind
       ShouldNotReachHere();
     }
     break;
-  case T_OBJECT:
+  case T_OBJECT: {
     // Transformation of a value which could be NULL pointer (CastPP #NULL)
     // could be delayed during Parse (for example, in adjust_map_after_if()).
     // Execute transformation here to avoid barrier generation in such case.
@@ -3185,7 +3186,7 @@ bool LibraryCallKit::inline_unsafe_load_store(BasicType type, LoadStoreKind kind
     // Reference stores need a store barrier.
     if (kind == LS_xchg) {
       // If pre-barrier must execute before the oop store, old value will require do_load here.
-      if (!can_move_pre_barrier()) {
+      if (!UseG1GC && !can_move_pre_barrier()) {
         pre_barrier(true /* do_load*/,
                     control(), base, adr, alias_idx, newval, value_type->make_oopptr(),
                     NULL /* pre_val*/,
@@ -3196,39 +3197,53 @@ bool LibraryCallKit::inline_unsafe_load_store(BasicType type, LoadStoreKind kind
       if (_gvn.type(oldval) == TypePtr::NULL_PTR) {
         oldval = _gvn.makecon(TypePtr::NULL_PTR);
       }
-      // The only known value which might get overwritten is oldval.
-      pre_barrier(false /* do_load */,
-                  control(), NULL, NULL, max_juint, NULL, NULL,
-                  oldval /* pre_val */,
-                  T_OBJECT);
+      if (!UseG1GC) {
+        // The only known value which might get overwritten is oldval.
+        pre_barrier(false /* do_load */,
+                    control(), NULL, NULL, max_juint, NULL, NULL,
+                    oldval /* pre_val */,
+                    T_OBJECT);
+      }
     } else {
       ShouldNotReachHere();
     }
 
+    uint8_t barrier_data = UseG1GC ? (G1C2BarrierPre | G1C2BarrierPost) : 0;
 #ifdef _LP64
     if (adr->bottom_type()->is_ptr_to_narrowoop()) {
       Node *newval_enc = _gvn.transform(new (C) EncodePNode(newval, newval->bottom_type()->make_narrowoop()));
       if (kind == LS_xchg) {
-        load_store = _gvn.transform(new (C) GetAndSetNNode(control(), mem, adr,
-                                                           newval_enc, adr_type, value_type->make_narrowoop()));
+        LoadStoreNode* ls = new (C) GetAndSetNNode(control(), mem, adr,
+                                                   newval_enc, adr_type, value_type->make_narrowoop());
+        ls->set_barrier_data(barrier_data);
+        load_store = _gvn.transform(ls);
       } else {
         assert(kind == LS_cmpxchg, "wrong LoadStore operation");
         Node *oldval_enc = _gvn.transform(new (C) EncodePNode(oldval, oldval->bottom_type()->make_narrowoop()));
-        load_store = _gvn.transform(new (C) CompareAndSwapNNode(control(), mem, adr,
-                                                                newval_enc, oldval_enc));
+        LoadStoreNode* ls = new (C) CompareAndSwapNNode(control(), mem, adr,
+                                                        newval_enc, oldval_enc);
+        ls->set_barrier_data(barrier_data);
+        load_store = _gvn.transform(ls);
       }
     } else
 #endif
     {
       if (kind == LS_xchg) {
-        load_store = _gvn.transform(new (C) GetAndSetPNode(control(), mem, adr, newval, adr_type, value_type->is_oopptr()));
+        LoadStoreNode* ls = new (C) GetAndSetPNode(control(), mem, adr, newval, adr_type, value_type->is_oopptr());
+        ls->set_barrier_data(barrier_data);
+        load_store = _gvn.transform(ls);
       } else {
         assert(kind == LS_cmpxchg, "wrong LoadStore operation");
-        load_store = _gvn.transform(new (C) CompareAndSwapPNode(control(), mem, adr, newval, oldval));
+        LoadStoreNode* ls = new (C) CompareAndSwapPNode(control(), mem, adr, newval, oldval);
+        ls->set_barrier_data(barrier_data);
+        load_store = _gvn.transform(ls);
       }
     }
-    post_barrier(control(), load_store, base, adr, alias_idx, newval, T_OBJECT, true);
+    if (!UseG1GC) {
+      post_barrier(control(), load_store, base, adr, alias_idx, newval, T_OBJECT, true);
+    }
     break;
+  }
   default:
     fatal(err_msg_res("unexpected type %d: %s", type, type2name(type)));
     break;
@@ -3248,7 +3263,7 @@ bool LibraryCallKit::inline_unsafe_load_store(BasicType type, LoadStoreKind kind
       load_store = _gvn.transform(new (C) DecodeNNode(load_store, load_store->get_ptr_type()));
     }
 #endif
-    if (can_move_pre_barrier()) {
+    if (!UseG1GC && can_move_pre_barrier()) {
       // Don't need to load pre_val. The old value is returned by load_store.
       // The pre_barrier can execute after the xchg as long as no safepoint
       // gets inserted between them.
@@ -6453,14 +6468,18 @@ bool LibraryCallKit::inline_reference_get() {
   const TypeOopPtr* object_type = TypeOopPtr::make_from_klass(klass);
 
   Node* no_ctrl = NULL;
-  Node* result = make_load(no_ctrl, adr, object_type, T_OBJECT, MemNode::unordered);
+  uint8_t barrier_data = UseG1GC ? G1C2BarrierPre : 0;
+  Node* result = make_load(no_ctrl, adr, object_type, T_OBJECT, MemNode::unordered,
+                           LoadNode::DependsOnlyOnTest, false, false, false, barrier_data);
 
-  // Use the pre-barrier to record the value in the referent field
-  pre_barrier(false /* do_load */,
-              control(),
-              NULL /* obj */, NULL /* adr */, max_juint /* alias_idx */, NULL /* val */, NULL /* val_type */,
-              result /* pre_val */,
-              T_OBJECT);
+  if (!UseG1GC) {
+    // Use the pre-barrier to record the value in the referent field
+    pre_barrier(false /* do_load */,
+                control(),
+                NULL /* obj */, NULL /* adr */, max_juint /* alias_idx */, NULL /* val */, NULL /* val_type */,
+                result /* pre_val */,
+                T_OBJECT);
+  }
 
   // Add memory barrier to prevent commoning reads from this field
   // across safepoint since GC can change its value.

@@ -44,6 +44,7 @@
 #include "opto/connode.hpp"
 #include "opto/divnode.hpp"
 #include "opto/escape.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/idealGraphPrinter.hpp"
 #include "opto/loopnode.hpp"
 #include "opto/machnode.hpp"
@@ -1075,6 +1076,7 @@ void Compile::Init(int aliaslevel) {
   _top     = NULL;  // cached later
   _matcher = NULL;  // filled in later
   _cfg     = NULL;  // filled in later
+  _barrier_set_state = UseG1GC ? G1BarrierSetC2::create_barrier_state(comp_arena()) : NULL;
 
   set_24_bit_selection_and_mode(Use24BitFP, false);
 
@@ -2345,6 +2347,11 @@ void Compile::Optimize() {
       assert(failing(), "must bail out w/ explicit message");
       return;
     }
+  }
+
+  if (UseG1GC) {
+    G1BarrierSetC2::expand_barriers(this, igvn);
+    if (failing())  return;
   }
 
  } // (End scope of igvn; run destructor if necessary for asserts.)

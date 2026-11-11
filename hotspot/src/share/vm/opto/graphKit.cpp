@@ -30,6 +30,7 @@
 #include "memory/barrierSet.hpp"
 #include "memory/cardTableModRefBS.hpp"
 #include "opto/addnode.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/graphKit.hpp"
 #include "opto/idealKit.hpp"
 #include "opto/locknode.hpp"
@@ -1456,7 +1457,8 @@ Node* GraphKit::make_load(Node* ctl, Node* adr, const Type* t, BasicType bt,
                           LoadNode::ControlDependency control_dependency,
                           bool require_atomic_access,
                           bool unaligned,
-                          bool mismatched) {
+                          bool mismatched,
+                          uint8_t barrier_data) {
   assert(adr_idx != Compile::AliasIdxTop, "use other make_load factory" );
   const TypePtr* adr_type = NULL; // debug-mode-only argument
   debug_only(adr_type = C->get_adr_type(adr_idx));
@@ -1467,7 +1469,7 @@ Node* GraphKit::make_load(Node* ctl, Node* adr, const Type* t, BasicType bt,
   } else if (require_atomic_access && bt == T_DOUBLE) {
     ld = LoadDNode::make_atomic(C, ctl, mem, adr, adr_type, t, mo, control_dependency);
   } else {
-    ld = LoadNode::make(_gvn, ctl, mem, adr, adr_type, t, bt, mo, control_dependency);
+    ld = LoadNode::make(_gvn, ctl, mem, adr, adr_type, t, bt, mo, control_dependency, barrier_data);
   }
   if (unaligned) {
     ld->as_Load()->set_unaligned_access();
@@ -1488,7 +1490,8 @@ Node* GraphKit::store_to_memory(Node* ctl, Node* adr, Node *val, BasicType bt,
                                 MemNode::MemOrd mo,
                                 bool require_atomic_access,
                                 bool unaligned,
-                                bool mismatched) {
+                                bool mismatched,
+                                uint8_t barrier_data) {
   assert(adr_idx != Compile::AliasIdxTop, "use other store_to_memory factory" );
   const TypePtr* adr_type = NULL;
   debug_only(adr_type = C->get_adr_type(adr_idx));
@@ -1507,6 +1510,7 @@ Node* GraphKit::store_to_memory(Node* ctl, Node* adr, Node *val, BasicType bt,
   if (mismatched) {
     st->as_Store()->set_mismatched_access();
   }
+  st->as_Store()->set_barrier_data(barrier_data);
   st = _gvn.transform(st);
   set_memory(st, adr_idx);
   // Back-to-back stores can only remove intermediate store with DU info
@@ -1621,6 +1625,13 @@ Node* GraphKit::store_oop(Node* ctl,
   assert(val != NULL, "not dead path");
   uint adr_idx = C->get_alias_index(adr_type);
   assert(adr_idx != Compile::AliasIdxTop, "use other store_to_memory factory" );
+
+  if (UseG1GC) {
+    // JEP 475: Late Barrier Expansion for G1 — attach barrier metadata directly
+    // to the StoreP/StoreN node instead of expanding Ideal pre/post barrier subgraphs.
+    uint8_t barrier_data = G1BarrierSetC2::get_store_barrier(this, obj, adr, val, adr_idx, bt);
+    return store_to_memory(control(), adr, val, bt, adr_idx, mo, false, false, mismatched, barrier_data);
+  }
 
   pre_barrier(true /* do_load */,
               control(), obj, adr, adr_idx, val, val_type,

@@ -1438,6 +1438,19 @@ MachNode *Matcher::match_tree( const Node *n ) {
 }
 
 
+//------------------------------is_encode_and_store_pattern--------------------
+bool Matcher::is_encode_and_store_pattern(const Node* n, const Node* m) {
+  if (n == NULL ||
+      m == NULL ||
+      n->Opcode() != Op_StoreN ||
+      !m->is_EncodeP() ||
+      n->as_Store()->barrier_data() == 0) {
+    return false;
+  }
+  assert(m == n->in(MemNode::ValueIn), "m should be input to n");
+  return true;
+}
+
 //------------------------------match_into_reg---------------------------------
 // Choose to either match this Node in a register or part of the current
 // match tree.  Return true for requiring a register and false for matching
@@ -1452,6 +1465,11 @@ static bool match_into_reg( const Node *n, Node *m, Node *control, int i, bool s
     // the same register.  See find_shared_node.
     return false;
   } else {                      // Not a constant
+    if (!shared && Matcher::is_encode_and_store_pattern(n, m)) {
+      // JEP 475: Allow matching (StoreN mem (EncodeP src)) into g1EncodePAndStoreN
+      // even when EncodeP is pinned to a control node.
+      return false;
+    }
     // Stop recursion if they have different Controls.
     Node* m_control = m->in(0);
     // Control of load's memory can post-dominates load's control.
@@ -1725,10 +1743,12 @@ MachNode *Matcher::ReduceInst( State *s, int rule, Node *&mem ) {
   }
 
   uint number_of_projections_prior = number_of_projections();
+  mach->set_barrier_data(MemNode::barrier_data(leaf));
 
   // Perform any 1-to-many expansions required
   MachNode *ex = mach->Expand(s, _projection_list, mem);
   if (ex != mach) {
+    ex->set_barrier_data(MemNode::barrier_data(leaf));
     assert(ex->ideal_reg() == mach->ideal_reg(), "ideal types should match");
     if( ex->in(1)->is_Con() )
       ex->in(1)->set_req(0, C->root());
@@ -2173,6 +2193,11 @@ void Matcher::find_shared( Node *n ) {
         if( _must_clone[mop] ) {
           mstack.push(m, Visit);
           continue; // for(int i = ...)
+        }
+
+        if (is_encode_and_store_pattern(n, m)) {
+          mstack.push(m, Visit);
+          continue;
         }
 
         // if 'n' and 'm' are part of a graph for BMI instruction, clone this node.

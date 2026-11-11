@@ -405,6 +405,7 @@ class Compile : public Phase {
 
   int                           _late_inlines_pos;    // Where in the queue should the next late inlining candidate go (emulate depth first inlining)
   uint                          _number_of_mh_late_inlines; // number of method handle late inlining still pending
+  void*                         _barrier_set_state;   // Per-compilation GC late barrier expansion state (JEP 475)
 
 
   // Inlining may not happen in parse order which would make
@@ -767,6 +768,7 @@ class Compile : public Phase {
   static void  set_debug_idx(int i)        { debug_only(_debug_idx = i); }
   Arena*       node_arena()                { return &_node_arena; }
   Arena*       old_arena()                 { return &_old_arena; }
+  void*        barrier_set_state() const   { return _barrier_set_state; }
   RootNode*    root() const                { return _root; }
   void         set_root(RootNode* r)       { _root = r; }
   StartNode*   start() const;              // (Derived from root.)

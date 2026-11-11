@@ -29,6 +29,7 @@
 #include "opto/callnode.hpp"
 #include "opto/connode.hpp"
 #include "opto/divnode.hpp"
+#include "opto/g1BarrierSetC2.hpp"
 #include "opto/loopnode.hpp"
 #include "opto/mulnode.hpp"
 #include "opto/rootnode.hpp"
@@ -581,6 +582,14 @@ bool IdealLoopTree::policy_maximally_unroll( PhaseIdealLoop *phase ) const {
   // Allow the unrolled mess to get larger than standard loop
   // size.  After all, it will no longer be a loop.
   uint body_size    = _body.size();
+  if (UseG1GC) {
+    for (uint k = 0; k < _body.size(); k++) {
+      Node* n = _body.at(k);
+      if (MemNode::barrier_data(n) != 0) {
+        body_size += G1BarrierSetC2::estimated_barrier_size(n);
+      }
+    }
+  }
   uint unroll_limit = (uint)LoopUnrollLimit * 4;
   assert( (intx)unroll_limit == LoopUnrollLimit * 4, "LoopUnrollLimit must fit in 32bits");
   if (trip_count > unroll_limit || body_size > unroll_limit) {
@@ -734,6 +743,9 @@ bool IdealLoopTree::policy_unroll( PhaseIdealLoop *phase ) {
   // Also count ModL, DivL and MulL which expand mightly
   for (uint k = 0; k < _body.size(); k++) {
     Node* n = _body.at(k);
+    if (UseG1GC && MemNode::barrier_data(n) != 0) {
+      body_size += G1BarrierSetC2::estimated_barrier_size(n);
+    }
     switch (n->Opcode()) {
       case Op_XorI: xors_in_loop++; break; // CRC32 java code
       case Op_ModL: body_size += 30; break;

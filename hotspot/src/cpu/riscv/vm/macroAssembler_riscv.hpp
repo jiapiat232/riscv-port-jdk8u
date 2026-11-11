@@ -31,6 +31,9 @@
 
 class Method;
 class BiasedLockingCounters;
+#ifdef COMPILER2
+class G1PreBarrierStubC2;
+#endif
 
 class MacroAssembler: public Assembler {
  public:
@@ -454,6 +457,21 @@ class MacroAssembler: public Assembler {
                              Register thread,
                              Register tmp,
                              Register tmp2);
+#ifdef COMPILER2
+  void g1_write_barrier_pre_c2(Register obj,
+                               Register pre_val,
+                               Register thread,
+                               Register tmp1,
+                               Register tmp2,
+                               G1PreBarrierStubC2* stub);
+  void generate_c2_pre_barrier_stub(G1PreBarrierStubC2* stub);
+  void g1_write_barrier_post_c2(Register store_addr,
+                                Register new_val,
+                                Register thread,
+                                Register tmp1,
+                                Register tmp2,
+                                bool new_val_may_be_null);
+#endif
 #endif
 
   void set_last_Java_frame(Register last_java_sp, Register last_java_fp, address last_java_pc, Register tmp);
