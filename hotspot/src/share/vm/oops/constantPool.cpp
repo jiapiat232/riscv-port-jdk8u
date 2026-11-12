@@ -103,6 +103,9 @@ void ConstantPool::release_C_heap_structures() {
 
   delete _lock;
   set_lock(NULL);
+  if (is_shared()) {
+    set_resolved_references(NULL);
+  }
 }
 
 objArrayOop ConstantPool::resolved_references() const {

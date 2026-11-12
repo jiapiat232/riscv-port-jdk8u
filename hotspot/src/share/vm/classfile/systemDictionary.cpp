@@ -31,6 +31,7 @@
 #include "classfile/resolutionErrors.hpp"
 #include "classfile/systemDictionary.hpp"
 #if INCLUDE_CDS
+#include "classfile/classListParser.hpp"
 #include "classfile/sharedClassUtil.hpp"
 #include "classfile/systemDictionaryShared.hpp"
 #endif
@@ -322,6 +323,13 @@ Klass* SystemDictionary::resolve_super_or_fail(Symbol* child_name,
                                                  Handle protection_domain,
                                                  bool is_superclass,
                                                  TRAPS) {
+#if INCLUDE_CDS
+  if (DumpSharedSpaces && ClassListParser::is_parsing_thread() &&
+      ClassListParser::instance()->is_loading_unregistered_class()) {
+    return ClassListParser::instance()->lookup_super_or_interface(child_name, class_name,
+                                                                  is_superclass, THREAD);
+  }
+#endif
   // Double-check, if child class is already loaded, just return super-class,interface
   // Don't add a placedholder if already loaded, i.e. already in system dictionary
   // Make sure there's a placeholder for the *child* before resolving.
@@ -1119,6 +1127,16 @@ Klass* SystemDictionary::resolve_from_stream(Symbol* class_name,
   check_loader_lock_contention(lockObject, THREAD);
   ObjectLocker ol(lockObject, THREAD, DoObjectLock);
 
+#if INCLUDE_CDS
+  if (!DumpSharedSpaces) {
+    instanceKlassHandle shared_k = SystemDictionaryShared::lookup_from_stream(
+        class_name, class_loader, protection_domain, st, verify, CHECK_NULL);
+    if (shared_k.not_null()) {
+      return shared_k();
+    }
+  }
+#endif
+
   TempNewSymbol parsed_name = NULL;
 
   // Parse the stream. Note that we do this even though this klass might
@@ -1197,6 +1215,11 @@ Klass* SystemDictionary::resolve_from_stream(Symbol* class_name,
     } else {
       define_instance_class(k, THREAD);
     }
+#if INCLUDE_CDS
+    if (!HAS_PENDING_EXCEPTION && k.not_null()) {
+      SystemDictionaryShared::record_defined_from_stream(k(), class_loader, st);
+    }
+#endif
   }
 
   // Make sure we have an entry in the SystemDictionary on success
@@ -1312,7 +1335,7 @@ instanceKlassHandle SystemDictionary::load_shared_class(instanceKlassHandle ik,
     // internal parallel class loaders, so this will never cause a deadlock
     // on a custom class loader lock.
 
-    ClassLoaderData* loader_data = ClassLoaderData::class_loader_data(class_loader());
+    ClassLoaderData* loader_data = register_loader(class_loader, CHECK_(nh));
     {
       Handle lockObject = compute_loader_lock_object(class_loader, THREAD);
       check_loader_lock_contention(lockObject, THREAD);
@@ -1330,7 +1353,8 @@ instanceKlassHandle SystemDictionary::load_shared_class(instanceKlassHandle ik,
       tty->print_cr("]");
     }
 
-    if (DumpLoadedClassList != NULL && classlist_file->is_open()) {
+    if (DumpLoadedClassList != NULL && classlist_file->is_open() &&
+        !UseAppCDS && !SharedClassUtil::should_dump_archive_at_exit()) {
       // Only dump the classes that can be stored into CDS archive
       if (SystemDictionaryShared::is_sharing_possible(loader_data)) {
         ResourceMark rm(THREAD);
@@ -1338,6 +1362,7 @@ instanceKlassHandle SystemDictionary::load_shared_class(instanceKlassHandle ik,
         classlist_file->flush();
       }
     }
+    SystemDictionaryShared::record_shared_class_load(ik(), loader_data);
 
     // notify a class loaded from shared object
     ClassLoadingService::notify_class_loaded(InstanceKlass::cast(ik()),
@@ -1370,6 +1395,11 @@ instanceKlassHandle SystemDictionary::load_instance_class(Symbol* class_name, Ha
     // find_or_define_instance_class may return a different InstanceKlass
     if (!k.is_null()) {
       k = find_or_define_instance_class(class_name, class_loader, k, CHECK_(nh));
+#if INCLUDE_CDS
+      if (!k.is_null() && !k->is_shared()) {
+        SystemDictionaryShared::record_boot_class_load(k());
+      }
+#endif
     }
 
 #if INCLUDE_JFR
@@ -1942,6 +1972,7 @@ void SystemDictionary::initialize(TRAPS) {
   _system_loader_lock_obj = oopFactory::new_intArray(0, CHECK);
   // Initialize basic classes
   initialize_preloaded_classes(CHECK);
+  CDS_ONLY(SystemDictionaryShared::initialize(CHECK);)
 #if INCLUDE_JFR
   jfr_event_handler_proxy = SymbolTable::new_permanent_symbol("jdk/jfr/proxy/internal/EventHandlerProxy", CHECK);
 #endif // INCLUDE_JFR

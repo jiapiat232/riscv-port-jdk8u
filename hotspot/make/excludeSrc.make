@@ -74,7 +74,7 @@ ifeq ($(INCLUDE_CDS), false)
       CFLAGS += -DINCLUDE_CDS=0
 
       Src_Files_EXCLUDE += filemap.cpp metaspaceShared*.cpp sharedPathsMiscInfo.cpp \
-        systemDictionaryShared.cpp classLoaderExt.cpp sharedClassUtil.cpp
+        systemDictionaryShared.cpp classLoaderExt.cpp sharedClassUtil.cpp classListParser.cpp
 endif
 
 ifeq ($(INCLUDE_ALL_GCS), false)

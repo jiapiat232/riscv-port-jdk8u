@@ -280,10 +280,15 @@ ClassFileStream* ClassPathDirEntry::open_stream(const char* name, TRAPS) {
   if (os::stat(path, &st) == 0) {
 #if INCLUDE_CDS
     if (DumpSharedSpaces) {
-      // We have already check in ClassLoader::check_shared_classpath() that the directory is empty, so
-      // we should never find a file underneath it -- unless user has added a new file while we are running
-      // the dump, in which case let's quit!
-      ShouldNotReachHere();
+      if (!UseAppCDS) {
+        // We have already check in ClassLoader::check_shared_classpath() that the directory is empty, so
+        // we should never find a file underneath it -- unless user has added a new file while we are running
+        // the dump, in which case let's quit!
+        ShouldNotReachHere();
+      }
+      if (!IgnoreAppCDSDirCheck) {
+        ClassLoader::exit_with_path_failure("Cannot have non-empty directory in archived classpaths", _dir);
+      }
     }
 #endif
     // found file, open it
@@ -624,7 +629,7 @@ void ClassLoader::check_shared_classpath(const char *path) {
   struct stat st;
   if (os::stat(path, &st) == 0) {
     if ((st.st_mode & S_IFREG) != S_IFREG) { // is directory
-      if (!os::dir_is_empty(path)) {
+      if (!os::dir_is_empty(path) && !UseAppCDS) {
         tty->print_cr("Error: non-empty directory '%s'", path);
         exit_with_path_failure("CDS allows only empty directories in archived classpaths", NULL);
       }

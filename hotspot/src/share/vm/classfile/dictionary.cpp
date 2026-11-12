@@ -55,7 +55,7 @@ Dictionary::Dictionary(int table_size)
 
 Dictionary::Dictionary(int table_size, HashtableBucket<mtClass>* t,
                        int number_of_entries)
-  : TwoOopHashtable<Klass*, mtClass>(table_size, (int)entry_size(), t, number_of_entries) {
+  : TwoOopHashtable<Klass*, mtClass>(table_size, (int)SystemDictionaryShared::dictionary_entry_size(), t, number_of_entries) {
   _current_class_index = 0;
   _current_class_entry = NULL;
   _pd_cache_table = new ProtectionDomainCacheTable(defaultProtectionDomainCacheSize);
@@ -413,6 +413,12 @@ Klass* Dictionary::find_shared_class(int index, unsigned int hash,
 
   DictionaryEntry* entry = get_entry(index, hash, name, NULL);
   return (entry != NULL) ? entry->klass() : (Klass*)NULL;
+}
+
+DictionaryEntry* Dictionary::find_shared_class_entry(int index, unsigned int hash,
+                                                     Symbol* name) {
+  assert (index == index_for(name, NULL), "incorrect index?");
+  return get_entry(index, hash, name, NULL);
 }
 
 

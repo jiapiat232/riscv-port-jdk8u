@@ -47,6 +47,10 @@
 #include "services/memoryService.hpp"
 #include "utilities/copy.hpp"
 #include "utilities/debug.hpp"
+#if INCLUDE_CDS
+#include "classfile/sharedClassUtil.hpp"
+#include "runtime/arguments.hpp"
+#endif
 
 PRAGMA_FORMAT_MUTE_WARNINGS_FOR_GCC
 
@@ -3333,6 +3337,13 @@ void Metaspace::global_initialize() {
       } else {
         assert(!mapinfo->is_open() && !UseSharedSpaces,
                "archive file not closed or shared spaces not disabled.");
+        if (AutoCreateSharedArchive && SharedArchiveFile != NULL) {
+          SharedClassUtil::set_auto_create_archive_on_exit(true);
+          if (PrintSharedSpaces || TraceClassPaths) {
+            tty->print_cr("[AppCDS: Archive unavailable or outdated; will auto-generate %s at VM exit]",
+                          Arguments::GetSharedArchivePath());
+          }
+        }
       }
     }
 #endif // INCLUDE_CDS

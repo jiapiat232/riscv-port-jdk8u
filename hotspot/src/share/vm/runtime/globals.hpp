@@ -4011,11 +4011,30 @@ class CommandLineFlags {
   product(ccstr, SharedClassListFile, NULL,                                 \
           "Override the default CDS class list")                            \
                                                                             \
-  diagnostic(ccstr, SharedArchiveFile, NULL,                                \
+  product(ccstr, SharedArchiveFile, NULL,                                   \
           "Override the default location of the CDS archive file")          \
                                                                             \
   product(ccstr, ExtraSharedClassListFile, NULL,                            \
           "Extra classlist for building the CDS archive file")              \
+                                                                            \
+  product(bool, UseAppCDS, false,                                           \
+          "Enable Application Class Data Sharing (AppCDS)")                 \
+                                                                            \
+  product(ccstr, ArchiveClassesAtExit, NULL,                                \
+          "Write AppCDS archive of loaded classes to the specified file "   \
+          "on normal VM exit")                                              \
+                                                                            \
+  product(bool, AutoCreateSharedArchive, false,                             \
+          "Automatically create or regenerate SharedArchiveFile at VM "     \
+          "exit when missing or outdated")                                  \
+                                                                            \
+  product(bool, IgnoreAppCDSDirCheck, false,                                \
+          "Allow non-empty directories in AppCDS classpaths by skipping "   \
+          "directory-loaded classes and checking runtime shadowing")        \
+                                                                            \
+  product(bool, AppCDSVerifyJarCRC32, true,                                 \
+          "Fallback to JAR CRC32 checksum verification when JAR timestamp " \
+          "changes across builds or container layers")                      \
                                                                             \
   experimental(uintx, ArrayAllocatorMallocLimit,                            \
           SOLARIS_ONLY(64*K) NOT_SOLARIS(max_uintx),                        \

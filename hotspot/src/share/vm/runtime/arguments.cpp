@@ -1609,6 +1609,23 @@ void Arguments::select_gc() {
 void Arguments::set_ergonomics_flags() {
   select_gc();
 
+#if INCLUDE_CDS
+  if (ArchiveClassesAtExit != NULL) {
+    // When capturing classes to write an archive at exit, run normally with
+    // full JIT compilation and fresh class loading during this invocation.
+    FLAG_SET_ERGO(bool, UseSharedSpaces, false);
+    FLAG_SET_ERGO(bool, RequireSharedSpaces, false);
+  } else if ((UseAppCDS || AutoCreateSharedArchive) && !DumpSharedSpaces) {
+    if (AutoCreateSharedArchive && RequireSharedSpaces) {
+      // Allow missing or outdated archive to fall back to regeneration at exit.
+      FLAG_SET_ERGO(bool, RequireSharedSpaces, false);
+    }
+    if (FLAG_IS_DEFAULT(UseSharedSpaces)) {
+      FLAG_SET_ERGO(bool, UseSharedSpaces, true);
+    }
+  }
+#endif
+
 #ifdef COMPILER2
   // Shared spaces work fine with other GCs but causes bytecode rewriting
   // to be disabled, which hurts interpreter performance and decreases
@@ -3838,6 +3855,13 @@ void Arguments::set_shared_spaces_flags() {
   } else {
     if (!UseCompressedOops || !UseCompressedClassPointers) {
       no_shared_spaces("UseCompressedOops and UseCompressedClassPointers must be on for UseSharedSpaces.");
+#if INCLUDE_CDS
+      if (ArchiveClassesAtExit != NULL || AutoCreateSharedArchive) {
+        warning("Disabling ArchiveClassesAtExit/AutoCreateSharedArchive because UseCompressedOops or UseCompressedClassPointers is off.");
+        FLAG_SET_DEFAULT(ArchiveClassesAtExit, NULL);
+        FLAG_SET_DEFAULT(AutoCreateSharedArchive, false);
+      }
+#endif
     }
 #endif
   }
@@ -4013,6 +4037,29 @@ jint Arguments::parse(const JavaVMInitArgs* args) {
   if (result != JNI_OK) {
     return result;
   }
+
+#if INCLUDE_CDS
+  if (AutoCreateSharedArchive) {
+    if (SharedArchiveFile == NULL) {
+      jio_fprintf(defaultStream::error_stream(),
+                  "-XX:+AutoCreateSharedArchive requires -XX:SharedArchiveFile=<filename>\n");
+      return JNI_EINVAL;
+    }
+    if (FLAG_IS_DEFAULT(UseAppCDS)) {
+      FLAG_SET_ERGO(bool, UseAppCDS, true);
+    }
+  }
+  if (ArchiveClassesAtExit != NULL) {
+    if (DumpSharedSpaces) {
+      jio_fprintf(defaultStream::error_stream(),
+                  "-XX:ArchiveClassesAtExit cannot be combined with -Xshare:dump\n");
+      return JNI_EINVAL;
+    }
+    if (FLAG_IS_DEFAULT(UseAppCDS)) {
+      FLAG_SET_ERGO(bool, UseAppCDS, true);
+    }
+  }
+#endif
 
   // Call get_shared_archive_path() here, after possible SharedArchiveFile option got parsed.
   SharedArchivePath = get_shared_archive_path();

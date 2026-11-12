@@ -24,6 +24,7 @@
 
 #include "precompiled.hpp"
 #include "classfile/dictionary.hpp"
+#include "classfile/classListParser.hpp"
 #include "classfile/classLoaderExt.hpp"
 #include "classfile/loaderConstraints.hpp"
 #include "classfile/placeholders.hpp"
@@ -452,6 +453,7 @@ void VM_PopulateDumpSharedSpace::doit() {
   _global_klass_objects = new GrowableArray<Klass*>(1000);
   Universe::basic_type_classes_do(collect_classes);
   SystemDictionary::classes_do(collect_classes);
+  SystemDictionaryShared::dumptime_classes_do(collect_classes);
 
   tty->print_cr("Number of classes %d", _global_klass_objects->length());
   {
@@ -665,6 +667,8 @@ void MetaspaceShared::link_and_cleanup_shared_classes(TRAPS) {
     _link_classes_made_progress = false;
     SystemDictionary::classes_do(link_one_shared_class, THREAD);
     guarantee(!HAS_PENDING_EXCEPTION, "exception in link_class");
+    SystemDictionaryShared::dumptime_classes_do(link_one_shared_class, THREAD);
+    guarantee(!HAS_PENDING_EXCEPTION, "exception in link_class");
   } while (_link_classes_made_progress);
 
   if (_has_error_classes) {
@@ -675,12 +679,14 @@ void MetaspaceShared::link_and_cleanup_shared_classes(TRAPS) {
       // shouldn't happen in normal cases. So better safe than sorry.
       _check_classes_made_progress = false;
       SystemDictionary::classes_do(check_one_shared_class);
+      SystemDictionaryShared::dumptime_classes_do(check_one_shared_class);
     } while (_check_classes_made_progress);
 
     if (IgnoreUnverifiableClassesDuringDump) {
       // This is useful when running JCK or SQE tests. You should not
       // enable this when running real apps.
       SystemDictionary::remove_classes_in_error_state();
+      SystemDictionaryShared::remove_dumptime_classes_in_error_state();
     } else {
       tty->print_cr("Please remove the unverifiable classes from your class list and try again");
       exit(1);
@@ -758,6 +764,7 @@ void MetaspaceShared::preload_and_dump(TRAPS) {
   }
   tty->print_cr("Loading classes to share: done.");
 
+  ClassLoaderExt::validate_used_classpath_directories();
   ClassLoaderExt::init_lookup_cache(THREAD);
 
   if (PrintSharedSpaces) {
@@ -788,58 +795,14 @@ void MetaspaceShared::preload_and_dump(TRAPS) {
 int MetaspaceShared::preload_and_dump(const char * class_list_path,
                                       GrowableArray<Klass*>* class_promote_order,
                                       TRAPS) {
-  FILE* file = fopen(class_list_path, "r");
-  char class_name[256];
-  int class_count = 0;
-
-  if (file != NULL) {
-    while ((fgets(class_name, sizeof class_name, file)) != NULL) {
-      if (*class_name == '#') { // comment
-        continue;
-      }
-      // Remove trailing newline
-      size_t name_len = strlen(class_name);
-      if (class_name[name_len-1] == '\n') {
-        class_name[name_len-1] = '\0';
-      }
-
-      // Got a class name - load it.
-      TempNewSymbol class_name_symbol = SymbolTable::new_permanent_symbol(class_name, THREAD);
-      guarantee(!HAS_PENDING_EXCEPTION, "Exception creating a symbol.");
-      Klass* klass = SystemDictionary::resolve_or_null(class_name_symbol,
-                                                         THREAD);
-      CLEAR_PENDING_EXCEPTION;
-      if (klass != NULL) {
-        if (PrintSharedSpaces && Verbose && WizardMode) {
-          tty->print_cr("Shared spaces preloaded: %s", class_name);
-        }
-
-        InstanceKlass* ik = InstanceKlass::cast(klass);
-
-        // Should be class load order as per -XX:+TraceClassLoadingPreorder
-        class_promote_order->append(ik);
-
-        // Link the class to cause the bytecodes to be rewritten and the
-        // cpcache to be created. The linking is done as soon as classes
-        // are loaded in order that the related data structures (klass and
-        // cpCache) are located together.
-        try_link_class(ik, THREAD);
-        guarantee(!HAS_PENDING_EXCEPTION, "exception in link_class");
-
-        class_count++;
-      } else {
-        //tty->print_cr("Preload failed: %s", class_name);
-      }
-    }
-    fclose(file);
-  } else {
+  ClassListParser parser(class_list_path);
+  if (!parser.is_open()) {
     char errmsg[JVM_MAXPATHLEN];
     os::lasterror(errmsg, JVM_MAXPATHLEN);
     tty->print_cr("Loading classlist failed: %s", errmsg);
     exit(1);
   }
-
-  return class_count;
+  return parser.parse_all(class_promote_order, THREAD);
 }
 
 // Returns true if the class's status has changed
@@ -1114,7 +1077,7 @@ int MetaspaceShared::count_class(const char* classlist_file) {
   if (classlist_file == NULL) {
     return 0;
   }
-  char class_name[256];
+  char class_name[4096];
   int class_count = 0;
   FILE* file = fopen(classlist_file, "r");
   if (file != NULL) {

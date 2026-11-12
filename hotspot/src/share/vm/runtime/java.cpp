@@ -26,6 +26,9 @@
 #include "classfile/classLoader.hpp"
 #include "classfile/symbolTable.hpp"
 #include "classfile/systemDictionary.hpp"
+#if INCLUDE_CDS
+#include "classfile/systemDictionaryShared.hpp"
+#endif
 #include "code/codeCache.hpp"
 #include "compiler/compileBroker.hpp"
 #include "compiler/compilerOracle.hpp"
@@ -491,6 +494,10 @@ void before_exit(JavaThread * thread) {
     delete current;
     current = next;
   }
+
+#if INCLUDE_CDS
+  SystemDictionaryShared::dump_archive_at_exit();
+#endif
 
   // Hang forever on exit if we're reporting an error.
   if (ShowMessageBoxOnError && is_error_reported()) {

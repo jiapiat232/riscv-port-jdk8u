@@ -2455,18 +2455,18 @@ void InstanceKlass::remove_unshareable_info() {
     m->remove_unshareable_info();
   }
 
+  if (_source_debug_extension != NULL) {
+    FREE_C_HEAP_ARRAY(char, _source_debug_extension, mtClass);
+    _source_debug_extension = NULL;
+  }
+
   // do array classes also.
   array_klasses_do(remove_unshareable_in_class);
 }
 
-static void restore_unshareable_in_class(Klass* k, TRAPS) {
-  // Array classes have null protection domain.
-  // --> see ArrayKlass::complete_create_array_klass()
-  k->restore_unshareable_info(ClassLoaderData::the_null_class_loader_data(), Handle(), CHECK);
-}
-
 void InstanceKlass::restore_unshareable_info(ClassLoaderData* loader_data, Handle protection_domain, TRAPS) {
   Klass::restore_unshareable_info(loader_data, protection_domain, CHECK);
+  Atomic::inc(&_total_instanceKlass_count);
   instanceKlassHandle ik(THREAD, this);
 
   Array<Method*>* methods = ik->methods();
@@ -2489,7 +2489,12 @@ void InstanceKlass::restore_unshareable_info(ClassLoaderData* loader_data, Handl
   // restore constant pool resolved references
   ik->constants()->restore_unshareable_info(CHECK);
 
-  ik->array_klasses_do(restore_unshareable_in_class, CHECK);
+  // Array classes have null protection domain, and belong to the element class's loader_data.
+  Klass* ak = ik->array_klasses();
+  while (ak != NULL) {
+    ak->restore_unshareable_info(loader_data, Handle(), CHECK);
+    ak = ArrayKlass::cast(ak)->higher_dimension();
+  }
 }
 
 // returns true IFF is_in_error_state() has been changed as a result of this call.
@@ -2612,10 +2617,18 @@ void InstanceKlass::release_C_heap_structures() {
   // unreference array name derived from this class name (arrays of an unloaded
   // class can't be referenced anymore).
   if (_array_name != NULL)  _array_name->decrement_refcount();
-  if (_source_debug_extension != NULL) FREE_C_HEAP_ARRAY(char, _source_debug_extension, mtClass);
+  if (_source_debug_extension != NULL) {
+    FREE_C_HEAP_ARRAY(char, _source_debug_extension, mtClass);
+    _source_debug_extension = NULL;
+  }
 
   assert(_total_instanceKlass_count >= 1, "Sanity check");
   Atomic::dec(&_total_instanceKlass_count);
+
+  if (is_shared()) {
+    set_java_mirror(NULL);
+    set_class_loader_data(NULL);
+  }
 }
 
 void InstanceKlass::set_source_debug_extension(char* array, int length) {

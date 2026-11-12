@@ -42,6 +42,7 @@ class BoolObjectClosure;
 
 class Dictionary : public TwoOopHashtable<Klass*, mtClass> {
   friend class VMStructs;
+  friend class SystemDictionaryShared;
 private:
   // current iteration index.
   static int                    _current_class_index;
@@ -85,6 +86,7 @@ public:
                       Symbol* name, ClassLoaderData* loader_data);
 
   Klass* find_shared_class(int index, unsigned int hash, Symbol* name);
+  DictionaryEntry* find_shared_class_entry(int index, unsigned int hash, Symbol* name);
 
   // Compiler support
   Klass* try_get_next_class();

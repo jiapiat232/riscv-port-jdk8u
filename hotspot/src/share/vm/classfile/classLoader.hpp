@@ -158,6 +158,8 @@ class ClassLoader: AllStatic {
   };
  protected:
   friend class LazyClassPathEntry;
+  friend class ClassLoaderExt;
+  friend class SharedClassUtil;
 
   // Performance counters
   static PerfCounter* _perf_accumulated_time;

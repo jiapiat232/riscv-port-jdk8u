@@ -24,6 +24,7 @@
 
 #include "precompiled.hpp"
 #include "classfile/classLoader.hpp"
+#include "classfile/classLoaderExt.hpp"
 #include "classfile/sharedClassUtil.hpp"
 #include "classfile/symbolTable.hpp"
 #include "classfile/systemDictionaryShared.hpp"
@@ -217,7 +218,13 @@ void FileMapInfo::allocate_classpath_entry_table() {
           SharedClassUtil::update_shared_classpath(cpe, ent, st.st_mtime, st.st_size, THREAD);
         } else {
           ent->_filesize  = -1;
-          if (!os::dir_is_empty(name)) {
+          AppCDSSharedClassPathEntry* app_ent = (AppCDSSharedClassPathEntry*)ent;
+          app_ent->_crc32 = 0;
+          app_ent->_is_signed = false;
+          app_ent->_manifest = NULL;
+          bool non_empty = !os::dir_is_empty(name);
+          app_ent->_has_non_empty_dir = non_empty;
+          if (non_empty && !UseAppCDS) {
             ClassLoader::exit_with_path_failure("Cannot have non-empty directory in archived classpaths", name);
           }
         }
@@ -246,6 +253,104 @@ void FileMapInfo::allocate_classpath_entry_table() {
   }
 }
 
+static const char* compute_lcp_dir(GrowableArray<const char*>* paths, int start, int count, char* buf, size_t buflen) {
+  if (count <= 0 || buflen == 0) {
+    if (buflen > 0) buf[0] = '\0';
+    return buf;
+  }
+  const char* first = paths->at(start);
+  const char* last_slash = strrchr(first, os::file_separator()[0]);
+  size_t prefix_len = (last_slash != NULL) ? (size_t)(last_slash - first + 1) : 0;
+  if (prefix_len >= buflen) {
+    prefix_len = buflen - 1;
+  }
+  memcpy(buf, first, prefix_len);
+  buf[prefix_len] = '\0';
+
+  for (int i = 1; i < count; i++) {
+    const char* p = paths->at(start + i);
+    size_t j = 0;
+    size_t last_sep = 0;
+    while (j < prefix_len && p[j] != '\0' && buf[j] == p[j]) {
+      if (buf[j] == os::file_separator()[0]) {
+        last_sep = j + 1;
+      }
+      j++;
+    }
+    prefix_len = last_sep;
+    buf[prefix_len] = '\0';
+  }
+  return buf;
+}
+
+static bool validate_single_cp_entry(FileMapInfo* info,
+                                     int index,
+                                     AppCDSSharedClassPathEntry* ent,
+                                     const char* check_path,
+                                     bool allow_crc_fallback,
+                                     bool allow_non_empty_dir) {
+  struct stat st;
+  if (TraceClassPaths || (TraceClassLoading && Verbose)) {
+    tty->print_cr("[Checking shared classpath entry: %s]", check_path);
+  }
+  if (os::stat(check_path, &st) != 0) {
+    info->fail_continue("Required classpath entry does not exist: %s", check_path);
+    return false;
+  }
+  if (ent->is_dir()) {
+    if ((st.st_mode & S_IFREG) == S_IFREG) {
+      info->fail_continue("Expected directory in shared classpath, found file: %s", check_path);
+      return false;
+    }
+    if (!os::dir_is_empty(check_path)) {
+      if (allow_non_empty_dir) {
+        SharedClassUtil::record_runtime_non_empty_dir(check_path);
+      } else {
+        info->fail_continue("directory is not empty: %s", check_path);
+        return false;
+      }
+    }
+  } else {
+    if ((st.st_mode & S_IFREG) != S_IFREG) {
+      info->fail_continue("Expected jar file in shared classpath, found directory: %s", check_path);
+      return false;
+    }
+    if (ent->_filesize != st.st_size) {
+      if (PrintSharedArchiveAndExit) {
+        info->fail_continue("File size mismatch");
+      } else {
+        info->fail_continue("A jar file is not the one used while building"
+                            " the shared archive file: %s", check_path);
+      }
+      return false;
+    }
+    if (ent->_timestamp != st.st_mtime) {
+      jint actual_crc = 0;
+      if (allow_crc_fallback &&
+          SharedClassUtil::compute_file_crc32(check_path, &actual_crc) &&
+          actual_crc == ent->_crc32) {
+        if (TraceClassPaths || PrintSharedSpaces) {
+          tty->print_cr("[AppCDS: JAR timestamp changed for %s, but size (%ld) and CRC32 (0x%08x) match]",
+                        check_path, (long)st.st_size, (unsigned int)actual_crc);
+        }
+      } else {
+        if (PrintSharedArchiveAndExit) {
+          info->fail_continue("Timestamp mismatch");
+        } else {
+          info->fail_continue("A jar file is not the one used while building"
+                              " the shared archive file: %s", check_path);
+        }
+        return false;
+      }
+    }
+  }
+  SharedClassUtil::set_runtime_classpath_name(index, check_path);
+  if (TraceClassPaths || (TraceClassLoading && Verbose)) {
+    tty->print_cr("[ok]");
+  }
+  return true;
+}
+
 bool FileMapInfo::validate_classpath_entry_table() {
   _validating_classpath_entry_table = true;
 
@@ -253,48 +358,127 @@ bool FileMapInfo::validate_classpath_entry_table() {
 
   _classpath_entry_table = _header->_classpath_entry_table;
   _classpath_entry_size = _header->_classpath_entry_size;
+  SharedClassUtil::init_runtime_classpath_table(count);
 
-  for (int i=0; i<count; i++) {
-    SharedClassPathEntry* ent = shared_classpath(i);
-    struct stat st;
-    const char* name = ent->_name;
-    bool ok = true;
-    if (TraceClassPaths || (TraceClassLoading && Verbose)) {
-      tty->print_cr("[Checking shared classpath entry: %s]", name);
-    }
-    if (os::stat(name, &st) != 0) {
-      fail_continue("Required classpath entry does not exist: %s", name);
-      ok = false;
-    } else if (ent->is_dir()) {
-      if (!os::dir_is_empty(name)) {
-        fail_continue("directory is not empty: %s", name);
-        ok = false;
-      }
-    } else {
-      if (ent->_timestamp != st.st_mtime ||
-          ent->_filesize != st.st_size) {
-        ok = false;
-        if (PrintSharedArchiveAndExit) {
-          fail_continue(ent->_timestamp != st.st_mtime ?
-                        "Timestamp mismatch" :
-                        "File size mismatch");
-        } else {
-          fail_continue("A jar file is not the one used while building"
-                        " the shared archive file: %s", name);
-        }
+  AppCDSFileMapHeader* hdr = (AppCDSFileMapHeader*)_header;
+  bool is_appcds = (hdr->_appcds_magic == APPCDS_HEADER_MAGIC);
+  bool allow_crc = is_appcds && AppCDSVerifyJarCRC32 && hdr->_verify_jar_crc32;
+
+  if (!is_appcds || PrintSharedArchiveAndExit) {
+    for (int i = 0; i < count; i++) {
+      AppCDSSharedClassPathEntry* ent = (AppCDSSharedClassPathEntry*)shared_classpath(i);
+      bool ok = validate_single_cp_entry(this, i, ent, ent->_name, allow_crc, false);
+      if (!ok && !PrintSharedArchiveAndExit) {
+        _validating_classpath_entry_table = false;
+        return false;
       }
     }
-    if (ok) {
-      if (TraceClassPaths || (TraceClassLoading && Verbose)) {
-        tty->print_cr("[ok]");
-      }
-    } else if (!PrintSharedArchiveAndExit) {
+    _classpath_entry_table_size = count;
+    _validating_classpath_entry_table = false;
+    return true;
+  }
+
+  int boot_end = MIN2(count, hdr->_boot_cp_end);
+  int ext_end  = MIN2(count, hdr->_ext_cp_end);
+  int app_end  = MIN2(count, hdr->_app_cp_end);
+  int check_limit = (hdr->_max_used_cp_index >= 0) ? MIN2(count, hdr->_max_used_cp_index + 1) : boot_end;
+  if (check_limit < boot_end) {
+    check_limit = boot_end;
+  }
+
+  // 1. Validate Boot classpath entries [0, boot_end)
+  for (int i = 0; i < boot_end; i++) {
+    AppCDSSharedClassPathEntry* ent = (AppCDSSharedClassPathEntry*)shared_classpath(i);
+    if (!validate_single_cp_entry(this, i, ent, ent->_name, allow_crc, false)) {
       _validating_classpath_entry_table = false;
       return false;
     }
   }
 
-  _classpath_entry_table_size = _header->_classpath_entry_table_size;
+  // 2. Validate used Ext classpath entries [boot_end, MIN2(check_limit, ext_end))
+  int ext_check_end = MIN2(check_limit, ext_end);
+  for (int i = boot_end; i < ext_check_end; i++) {
+    AppCDSSharedClassPathEntry* ent = (AppCDSSharedClassPathEntry*)shared_classpath(i);
+    if (!validate_single_cp_entry(this, i, ent, ent->_name, allow_crc, IgnoreAppCDSDirCheck)) {
+      _validating_classpath_entry_table = false;
+      return false;
+    }
+  }
+
+  // 3. Validate used App classpath entries [ext_end, MIN2(check_limit, app_end))
+  int app_check_end = MIN2(check_limit, app_end);
+  int archived_app_used = app_check_end - ext_end;
+  if (archived_app_used > 0) {
+    ResourceMark rm;
+    GrowableArray<const char*> run_app_paths(16);
+    ClassLoaderExt::collect_runtime_app_classpath(&run_app_paths);
+
+    if (run_app_paths.length() < archived_app_used) {
+      fail_continue("Run-time application classpath has fewer entries (%d) than required by archive (%d)",
+                    run_app_paths.length(), archived_app_used);
+      _validating_classpath_entry_table = false;
+      return false;
+    }
+
+    // Check exact match or Longest Common Prefix (LCP) directory relocation
+    GrowableArray<const char*> dump_app_paths(archived_app_used);
+    bool exact_match = true;
+    for (int k = 0; k < archived_app_used; k++) {
+      const char* dpath = shared_classpath(ext_end + k)->_name;
+      const char* rpath = run_app_paths.at(k);
+      dump_app_paths.append(dpath);
+      if (strcmp(dpath, rpath) != 0) {
+        exact_match = false;
+      }
+    }
+
+    if (!exact_match) {
+      char dump_lcp[JVM_MAXPATHLEN];
+      char run_lcp[JVM_MAXPATHLEN];
+      compute_lcp_dir(&dump_app_paths, 0, archived_app_used, dump_lcp, sizeof(dump_lcp));
+      compute_lcp_dir(&run_app_paths, 0, archived_app_used, run_lcp, sizeof(run_lcp));
+      size_t dump_lcp_len = strlen(dump_lcp);
+      size_t run_lcp_len  = strlen(run_lcp);
+
+      for (int k = 0; k < archived_app_used; k++) {
+        const char* d_suffix = dump_app_paths.at(k) + dump_lcp_len;
+        const char* r_suffix = run_app_paths.at(k) + run_lcp_len;
+        if (strcmp(d_suffix, r_suffix) != 0) {
+          fail_continue("Shared application classpath mismatch at index %d: expected '*%s', got '%s'",
+                        k, d_suffix, run_app_paths.at(k));
+          _validating_classpath_entry_table = false;
+          return false;
+        }
+      }
+      if (TraceClassPaths || PrintSharedSpaces) {
+        tty->print_cr("[AppCDS: Relocated classpath prefix '%s' -> '%s']", dump_lcp, run_lcp);
+      }
+    }
+
+    for (int k = 0; k < archived_app_used; k++) {
+      int idx = ext_end + k;
+      AppCDSSharedClassPathEntry* ent = (AppCDSSharedClassPathEntry*)shared_classpath(idx);
+      const char* rpath = run_app_paths.at(k);
+      if (!validate_single_cp_entry(this, idx, ent, rpath, allow_crc, IgnoreAppCDSDirCheck)) {
+        _validating_classpath_entry_table = false;
+        return false;
+      }
+    }
+  } else if (IgnoreAppCDSDirCheck) {
+    // Even if no App JAR classes were archived, record any runtime non-empty dirs if needed
+    ResourceMark rm;
+    GrowableArray<const char*> run_app_paths(8);
+    ClassLoaderExt::collect_runtime_app_classpath(&run_app_paths);
+    struct stat st;
+    for (int k = 0; k < run_app_paths.length(); k++) {
+      const char* rpath = run_app_paths.at(k);
+      if (os::stat(rpath, &st) == 0 && (st.st_mode & S_IFREG) != S_IFREG && !os::dir_is_empty(rpath)) {
+        SharedClassUtil::record_runtime_non_empty_dir(rpath);
+      }
+    }
+  }
+
+  _classpath_entry_table_size = count;
   _validating_classpath_entry_table = false;
   return true;
 }
@@ -638,8 +822,7 @@ bool FileMapInfo::initialize() {
     return false;
   }
 
-  init_from_file(_fd);
-  if (!validate_header()) {
+  if (!init_from_file(_fd) || !validate_header()) {
     return false;
   }
 

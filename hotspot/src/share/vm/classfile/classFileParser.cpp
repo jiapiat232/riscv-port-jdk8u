@@ -32,6 +32,7 @@
 #include "classfile/symbolTable.hpp"
 #include "classfile/systemDictionary.hpp"
 #if INCLUDE_CDS
+#include "classfile/sharedClassUtil.hpp"
 #include "classfile/systemDictionaryShared.hpp"
 #endif
 #include "classfile/verificationType.hpp"
@@ -4039,7 +4040,8 @@ instanceKlassHandle ClassFileParser::parseClassFile(Symbol* name,
       tty->print_cr("]");
     }
 #if INCLUDE_CDS
-    if (DumpLoadedClassList != NULL && cfs->source() != NULL && classlist_file->is_open()) {
+    if (DumpLoadedClassList != NULL && cfs->source() != NULL && classlist_file->is_open() &&
+        !UseAppCDS && !SharedClassUtil::should_dump_archive_at_exit()) {
       // Only dump the classes that can be stored into CDS archive
       if (SystemDictionaryShared::is_sharing_possible(loader_data)) {
         if (name != NULL) {

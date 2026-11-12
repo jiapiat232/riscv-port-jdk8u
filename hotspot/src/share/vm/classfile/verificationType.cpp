@@ -59,9 +59,14 @@ bool VerificationType::is_reference_assignable_from(
       // any object or array is assignable to java.lang.Object
       return true;
     }
-    Klass* obj = SystemDictionary::resolve_or_fail(
-        name(), Handle(THREAD, klass->class_loader()),
-        Handle(THREAD, klass->protection_domain()), true, CHECK_false);
+    Klass* obj;
+    if (DumpSharedSpaces) {
+      obj = SystemDictionaryShared::resolve_for_dump_verification(klass, name(), CHECK_false);
+    } else {
+      obj = SystemDictionary::resolve_or_fail(
+          name(), Handle(THREAD, klass->class_loader()),
+          Handle(THREAD, klass->protection_domain()), true, CHECK_false);
+    }
     KlassHandle this_class(THREAD, obj);
 
     if (this_class->is_interface() && (!from_field_is_protected ||
@@ -71,9 +76,14 @@ bool VerificationType::is_reference_assignable_from(
       // including java.lang.Cloneable and java.io.Serializable.
       return true;
     } else if (from.is_object()) {
-      Klass* from_class = SystemDictionary::resolve_or_fail(
-          from.name(), Handle(THREAD, klass->class_loader()),
-          Handle(THREAD, klass->protection_domain()), true, CHECK_false);
+      Klass* from_class;
+      if (DumpSharedSpaces) {
+        from_class = SystemDictionaryShared::resolve_for_dump_verification(klass, from.name(), CHECK_false);
+      } else {
+        from_class = SystemDictionary::resolve_or_fail(
+            from.name(), Handle(THREAD, klass->class_loader()),
+            Handle(THREAD, klass->protection_domain()), true, CHECK_false);
+      }
       bool result = InstanceKlass::cast(from_class)->is_subclass_of(this_class());
       if (result && DumpSharedSpaces) {
         if (klass()->is_subclass_of(from_class) && klass()->is_subclass_of(this_class())) {

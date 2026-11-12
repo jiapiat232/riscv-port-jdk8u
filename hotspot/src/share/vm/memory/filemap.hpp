@@ -54,6 +54,7 @@ public:
 class FileMapInfo : public CHeapObj<mtInternal> {
 private:
   friend class ManifestStream;
+  friend struct AppCDSFileMapHeader;
   enum {
     _invalid_version = -1,
     _current_version = 2
