@@ -24,8 +24,33 @@
  */
 
 #include "precompiled.hpp"
+#include "code/codeCache.hpp"
+#include "code/nmethod.hpp"
 #include "runtime/frame.inline.hpp"
 #include "runtime/thread.inline.hpp"
+#include <ucontext.h>
+
+#ifndef REG_RA
+#define REG_RA 1
+#endif
+
+static inline bool is_riscv_ret_at(address pc) {
+  if (pc == NULL || ((uintptr_t)pc & 0x1) != 0) {
+    return false;
+  }
+  uint16_t low16 = *(uint16_t*)pc;
+  if (low16 == 0x8082) { // c.jr ra
+    return true;
+  }
+  if ((low16 & 0x3) == 0x3) {
+    uint16_t high16 = *((uint16_t*)pc + 1);
+    uint32_t insn32 = ((uint32_t)high16 << 16) | (uint32_t)low16;
+    if (insn32 == 0x00008067) { // jalr zero, ra, 0
+      return true;
+    }
+  }
+  return false;
+}
 
 // For Forte Analyzer AsyncGetCallTrace profiling support - thread is
 // currently interrupted by SIGPROF
@@ -68,18 +93,51 @@ bool JavaThread::pd_get_top_frame(frame* fr_addr, void* ucontext, bool isInJava)
 
     frame ret_frame(ret_sp, ret_fp, addr.pc());
     if (!ret_frame.safe_for_sender(jt)) {
+      bool recovered = false;
 #ifdef COMPILER2
-      // C2 uses ebp as a general register see if NULL fp helps
+      // C2 uses fp as a general register; see if NULL fp helps
       frame ret_frame2(ret_sp, NULL, addr.pc());
-      if (!ret_frame2.safe_for_sender(jt)) {
+      if (ret_frame2.safe_for_sender(jt)) {
+        ret_frame = ret_frame2;
+        recovered = true;
+      }
+#endif /* COMPILER2 */
+
+      // On RISC-V, if async profiling interrupts a compiled nmethod at entry
+      // (before `sp` is decremented) or at epilog `ret` (after `remove_frame`
+      // has restored `sp = caller_sp`, `fp = caller_fp`, `ra = caller_pc`),
+      // recover the caller frame directly via ucontext REG_RA (x1).
+      if (!recovered && uc != NULL) {
+        CodeBlob* cb = ret_frame.cb();
+        nmethod* nm = (cb != NULL) ? cb->as_nmethod_or_null() : NULL;
+        if (nm != NULL &&
+            (addr.pc() == nm->entry_point() ||
+             addr.pc() == nm->verified_entry_point() ||
+             is_riscv_ret_at(addr.pc()))) {
+          address ra_pc = (address)uc->uc_mcontext.__gregs[REG_RA];
+          if (ra_pc != NULL) {
+            frame ra_frame(ret_sp, ret_fp, ra_pc);
+            if (ra_frame.safe_for_sender(jt)) {
+              ret_frame = ra_frame;
+              recovered = true;
+            }
+#ifdef COMPILER2
+            else {
+              frame ra_frame2(ret_sp, NULL, ra_pc);
+              if (ra_frame2.safe_for_sender(jt)) {
+                ret_frame = ra_frame2;
+                recovered = true;
+              }
+            }
+#endif /* COMPILER2 */
+          }
+        }
+      }
+
+      if (!recovered) {
         // nothing else to try if the frame isn't good
         return false;
       }
-      ret_frame = ret_frame2;
-#else
-      // nothing else to try if the frame isn't good
-      return false;
-#endif /* COMPILER2 */
     }
     *fr_addr = ret_frame;
     return true;

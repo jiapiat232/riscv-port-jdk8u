@@ -48,6 +48,20 @@ if [ -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" ]; then
   cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/riscv64/libjava.so" \
         "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/riscv64/libjava.so"
 fi
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/jfr.jar" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/jfr.jar" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/jfr.jar"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/jfr.jar" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/jfr.jar"
+fi
+if [ -d "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/jfr" ]; then
+  mkdir -p "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/jfr" \
+           "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/jfr"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/jfr/"*.jfc \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/jfr/"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/jfr/"*.jfc \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2re-image/lib/jfr/"
+fi
 
 # Ensure clean QEMU guest sysroot with only /lib symlink (no /bin shadow)
 mkdir -p "${REPO_ROOT}/build/riscv64-sysroot"

@@ -47,6 +47,8 @@ class JfrThreadLocal {
   jlong _user_time;
   jlong _cpu_time;
   jlong _wallclock_time;
+  jlong _last_allocated_bytes;
+  jlong _cpu_time_sample_last_ns;
   unsigned int _stack_trace_hash;
   mutable u4 _stackdepth;
   volatile jint _entering_suspend_flag;
@@ -194,6 +196,22 @@ class JfrThreadLocal {
 
   void set_wallclock_time(jlong wallclock_time) {
     _wallclock_time = wallclock_time;
+  }
+
+  jlong last_allocated_bytes() const {
+    return _last_allocated_bytes;
+  }
+
+  void set_last_allocated_bytes(jlong bytes) {
+    _last_allocated_bytes = bytes;
+  }
+
+  jlong cpu_time_sample_last_ns() const {
+    return _cpu_time_sample_last_ns;
+  }
+
+  void set_cpu_time_sample_last_ns(jlong cpu_ns) {
+    _cpu_time_sample_last_ns = cpu_ns;
   }
 
   traceid trace_id() const {

@@ -255,14 +255,18 @@ JVM_ENTRY_NO_ENV(void, jfr_set_method_sampling_interval(JNIEnv* env, jobject jvm
     intervalMillis = 0;
   }
   JfrEventId typed_event_id = (JfrEventId)type;
-  assert(EventExecutionSample::eventId == typed_event_id || EventNativeMethodSample::eventId == typed_event_id, "invariant");
+  assert(EventExecutionSample::eventId == typed_event_id ||
+         EventNativeMethodSample::eventId == typed_event_id ||
+         EventCPUTimeSample::eventId == typed_event_id, "invariant");
   if (intervalMillis > 0) {
     JfrEventSetting::set_enabled(typed_event_id, true); // ensure sampling event is enabled
   }
-  if (EventExecutionSample::eventId == type) {
+  if (EventExecutionSample::eventId == typed_event_id) {
     JfrThreadSampling::set_java_sample_interval(intervalMillis);
-  } else {
+  } else if (EventNativeMethodSample::eventId == typed_event_id) {
     JfrThreadSampling::set_native_sample_interval(intervalMillis);
+  } else {
+    JfrThreadSampling::set_cpu_time_sample_interval(intervalMillis);
   }
 JVM_END
 

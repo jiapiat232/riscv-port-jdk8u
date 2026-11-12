@@ -439,6 +439,12 @@ void NMethodSweeper::sweep_code_cache() {
   if (!CompileBroker::should_compile_new_jobs() && (freed_memory > 0)) {
     CompileBroker::set_should_compile_new_jobs(CompileBroker::run_compilation);
     log_sweep("restart_compiler");
+    EventJITRestart event;
+    if (event.should_commit()) {
+      event.set_freedMemory((u8)freed_memory);
+      event.set_codeCacheMaxCapacity((u8)CodeCache::max_capacity());
+      event.commit();
+    }
   }
 }
 

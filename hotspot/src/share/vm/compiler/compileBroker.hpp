@@ -205,6 +205,9 @@ class CompileQueue : public CHeapObj<mtCompiler> {
   CompileTask* _first_stale;
 
   int _size;
+  int _peak_size;
+  uint64_t _total_added;
+  uint64_t _total_removed;
 
   void purge_stale_tasks();
  public:
@@ -214,6 +217,9 @@ class CompileQueue : public CHeapObj<mtCompiler> {
     _first = NULL;
     _last = NULL;
     _size = 0;
+    _peak_size = 0;
+    _total_added = 0;
+    _total_removed = 0;
     _first_stale = NULL;
   }
 
@@ -230,6 +236,9 @@ class CompileQueue : public CHeapObj<mtCompiler> {
 
   bool         is_empty() const                  { return _first == NULL; }
   int          size()     const                  { return _size;          }
+  int          get_peak_size() const             { return _peak_size;     }
+  uint64_t     get_total_added() const           { return _total_added;   }
+  uint64_t     get_total_removed() const         { return _total_removed; }
 
 
   // Redefine Classes support
@@ -387,6 +396,15 @@ class CompileBroker: AllStatic {
     if (is_c2_compile(comp_level)) return _compilers[1]; // C2
     if (is_c1_compile(comp_level)) return _compilers[0]; // C1
     return NULL;
+  }
+
+  static CompileQueue* c1_compile_queue() { return _c1_compile_queue; }
+  static CompileQueue* c2_compile_queue() { return _c2_compile_queue; }
+  static int get_c1_thread_count() {
+    return _compilers[0] != NULL ? _compilers[0]->num_compiler_threads() : 0;
+  }
+  static int get_c2_thread_count() {
+    return _compilers[1] != NULL ? _compilers[1]->num_compiler_threads() : 0;
   }
 
   static bool compilation_is_complete(methodHandle method, int osr_bci, int comp_level);

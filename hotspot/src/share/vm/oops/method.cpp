@@ -54,6 +54,7 @@
 #include "runtime/relocator.hpp"
 #include "runtime/sharedRuntime.hpp"
 #include "runtime/signature.hpp"
+#include "runtime/stubRoutines.hpp"
 #include "utilities/quickSort.hpp"
 #include "utilities/xmlstream.hpp"
 
@@ -1942,11 +1943,17 @@ bool Method::has_method_vptr(const void* ptr) {
   return vtbl2 == this_vtbl;
 }
 
-// Check that this pointer is valid by checking that the vtbl pointer matches
+// Check that this pointer is valid by checking alignment, readability, and vtbl pointer (JDK-8313796)
 bool Method::is_valid_method() const {
   if (this == NULL) {
     return false;
+  } else if ((intptr_t(this) & (wordSize - 1)) != 0) {
+    return false;
   } else if (!is_metaspace_object()) {
+    return false;
+  } else if (StubRoutines::SafeFetchN_stub() != NULL &&
+             SafeFetchN((intptr_t*)this, 0x1) == 0x1 &&
+             SafeFetchN((intptr_t*)this, 0x2) == 0x2) {
     return false;
   } else {
     return has_method_vptr((const void*)this);

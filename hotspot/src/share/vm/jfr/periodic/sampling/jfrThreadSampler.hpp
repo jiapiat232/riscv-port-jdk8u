@@ -36,8 +36,8 @@ class JfrThreadSampling : public JfrCHeapObj {
   friend class JfrRecorder;
  private:
   JfrThreadSampler* _sampler;
-  void start_sampler(size_t interval_java, size_t interval_native);
-  void set_sampling_interval(bool java_interval, size_t period);
+  void start_sampler(size_t interval_java, size_t interval_native, size_t interval_cpu);
+  void set_sampling_interval(int sample_kind, size_t period);
 
   JfrThreadSampling();
   ~JfrThreadSampling();
@@ -49,6 +49,7 @@ class JfrThreadSampling : public JfrCHeapObj {
  public:
   static void set_java_sample_interval(size_t period);
   static void set_native_sample_interval(size_t period);
+  static void set_cpu_time_sample_interval(size_t period);
   static void on_javathread_suspend(JavaThread* thread);
   static Thread* sampler_thread();
 };

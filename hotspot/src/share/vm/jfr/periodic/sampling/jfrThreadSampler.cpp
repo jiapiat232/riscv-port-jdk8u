@@ -30,7 +30,9 @@
 #include "jfr/recorder/service/jfrOptionSet.hpp"
 #include "jfr/recorder/stacktrace/jfrStackTraceRepository.hpp"
 #include "jfr/support/jfrThreadId.hpp"
+#include "jfr/support/jfrThreadLocal.hpp"
 #include "jfr/utilities/jfrTime.hpp"
+#include "jfr/utilities/jfrTimeConverter.hpp"
 #include "runtime/frame.inline.hpp"
 #include "runtime/os.hpp"
 #include "runtime/semaphore.hpp"
@@ -39,7 +41,8 @@
 enum JfrSampleType {
   NO_SAMPLE = 0,
   JAVA_SAMPLE = 1,
-  NATIVE_SAMPLE = 2
+  NATIVE_SAMPLE = 2,
+  CPU_TIME_SAMPLE = 3
 };
 
 static bool thread_state_in_java(JavaThread* thread) {
@@ -90,23 +93,31 @@ static bool thread_state_in_native(JavaThread* thread) {
 
 class JfrThreadSampleClosure {
  public:
-  JfrThreadSampleClosure(EventExecutionSample* events, EventNativeMethodSample* events_native);
+  JfrThreadSampleClosure(EventExecutionSample* events,
+                         EventNativeMethodSample* events_native,
+                         EventCPUTimeSample* events_cpu,
+                         size_t cpu_interval_ms);
   ~JfrThreadSampleClosure() {}
   EventExecutionSample* next_event() { return &_events[_added_java++]; }
   EventNativeMethodSample* next_event_native() { return &_events_native[_added_native++]; }
+  EventCPUTimeSample* next_event_cpu() { return &_events_cpu[_added_cpu++]; }
   void commit_events(JfrSampleType type);
   bool do_sample_thread(JavaThread* thread, JfrStackFrame* frames, u4 max_frames, JfrSampleType type);
   uint java_entries() { return _added_java; }
   uint native_entries() { return _added_native; }
+  uint cpu_entries() { return _added_cpu; }
 
  private:
-  bool sample_thread_in_java(JavaThread* thread, JfrStackFrame* frames, u4 max_frames);
-  bool sample_thread_in_native(JavaThread* thread, JfrStackFrame* frames, u4 max_frames);
+  bool sample_thread_in_java(JavaThread* thread, JfrStackFrame* frames, u4 max_frames, JfrSampleType type, jlong cpu_delta_ns);
+  bool sample_thread_in_native(JavaThread* thread, JfrStackFrame* frames, u4 max_frames, JfrSampleType type, jlong cpu_delta_ns);
   EventExecutionSample* _events;
   EventNativeMethodSample* _events_native;
+  EventCPUTimeSample* _events_cpu;
   Thread* _self;
   uint _added_java;
   uint _added_native;
+  uint _added_cpu;
+  jlong _cpu_target_ns;
 };
 
 class OSThreadSampler : public os::SuspendedThreadTask {
@@ -114,11 +125,15 @@ class OSThreadSampler : public os::SuspendedThreadTask {
   OSThreadSampler(JavaThread* thread,
                   JfrThreadSampleClosure& closure,
                   JfrStackFrame *frames,
-                  u4 max_frames) : os::SuspendedThreadTask((Thread*)thread),
+                  u4 max_frames,
+                  JfrSampleType type,
+                  jlong cpu_delta_ns) : os::SuspendedThreadTask((Thread*)thread),
     _success(false),
     _stacktrace(frames, max_frames),
     _closure(closure),
-    _suspend_time() {}
+    _suspend_time(),
+    _type(type),
+    _cpu_delta_ns(cpu_delta_ns) {}
 
   void take_sample();
   void do_task(const os::SuspendedThreadTaskContext& context);
@@ -131,6 +146,8 @@ class OSThreadSampler : public os::SuspendedThreadTask {
   JfrStackTrace _stacktrace;
   JfrThreadSampleClosure& _closure;
   JfrTicks _suspend_time;
+  JfrSampleType _type;
+  jlong _cpu_delta_ns;
 };
 
 class OSThreadSamplerCallback : public os::CrashProtectionCallback {
@@ -183,11 +200,21 @@ void OSThreadSampler::protected_task(const os::SuspendedThreadTaskContext& conte
       * here since it would allocate memory using malloc. Doing so while
       * the stopped thread is inside malloc would deadlock. */
       _success = true;
-      EventExecutionSample *ev = _closure.next_event();
-      ev->set_starttime(_suspend_time);
-      ev->set_endtime(_suspend_time); // fake to not take an end time
-      ev->set_sampledThread(JFR_THREAD_ID(jth));
-      ev->set_state(java_lang_Thread::get_thread_status(jth->threadObj()));
+      if (_type == CPU_TIME_SAMPLE) {
+        EventCPUTimeSample* ev = _closure.next_event_cpu();
+        ev->set_starttime(_suspend_time);
+        ev->set_endtime(_suspend_time);
+        ev->set_sampledThread(JFR_THREAD_ID(jth));
+        ev->set_state(java_lang_Thread::get_thread_status(jth->threadObj()));
+        ev->set_samplingPeriod((s8)_cpu_delta_ns);
+        ev->set_biased(false);
+      } else {
+        EventExecutionSample *ev = _closure.next_event();
+        ev->set_starttime(_suspend_time);
+        ev->set_endtime(_suspend_time); // fake to not take an end time
+        ev->set_sampledThread(JFR_THREAD_ID(jth));
+        ev->set_state(java_lang_Thread::get_thread_status(jth->threadObj()));
+      }
     }
   }
 }
@@ -198,8 +225,9 @@ void OSThreadSampler::take_sample() {
 
 class JfrNativeSamplerCallback : public os::CrashProtectionCallback {
  public:
-  JfrNativeSamplerCallback(JfrThreadSampleClosure& closure, JavaThread* jt, JfrStackFrame* frames, u4 max_frames) :
-    _closure(closure), _jt(jt), _stacktrace(frames, max_frames), _success(false) {
+  JfrNativeSamplerCallback(JfrThreadSampleClosure& closure, JavaThread* jt, JfrStackFrame* frames, u4 max_frames,
+                           JfrSampleType type, jlong cpu_delta_ns) :
+    _closure(closure), _jt(jt), _stacktrace(frames, max_frames), _success(false), _type(type), _cpu_delta_ns(cpu_delta_ns) {
   }
   virtual void call();
   bool success() { return _success; }
@@ -210,13 +238,26 @@ class JfrNativeSamplerCallback : public os::CrashProtectionCallback {
   JavaThread* _jt;
   JfrStackTrace _stacktrace;
   bool _success;
+  JfrSampleType _type;
+  jlong _cpu_delta_ns;
 };
 
-static void write_native_event(JfrThreadSampleClosure& closure, JavaThread* jt) {
-  EventNativeMethodSample *ev = closure.next_event_native();
-  ev->set_starttime(JfrTicks::now());
-  ev->set_sampledThread(JFR_THREAD_ID(jt));
-  ev->set_state(java_lang_Thread::get_thread_status(jt->threadObj()));
+static void write_native_event(JfrThreadSampleClosure& closure, JavaThread* jt, JfrSampleType type, jlong cpu_delta_ns) {
+  if (type == CPU_TIME_SAMPLE) {
+    JfrTicks now = JfrTicks::now();
+    EventCPUTimeSample* ev = closure.next_event_cpu();
+    ev->set_starttime(now);
+    ev->set_endtime(now);
+    ev->set_sampledThread(JFR_THREAD_ID(jt));
+    ev->set_state(java_lang_Thread::get_thread_status(jt->threadObj()));
+    ev->set_samplingPeriod((s8)cpu_delta_ns);
+    ev->set_biased(false);
+  } else {
+    EventNativeMethodSample *ev = closure.next_event_native();
+    ev->set_starttime(JfrTicks::now());
+    ev->set_sampledThread(JFR_THREAD_ID(jt));
+    ev->set_state(java_lang_Thread::get_thread_status(jt->threadObj()));
+  }
 }
 
 void JfrNativeSamplerCallback::call() {
@@ -238,12 +279,12 @@ void JfrNativeSamplerCallback::call() {
   topframe = first_java_frame;
   _success = _stacktrace.record_thread(*_jt, topframe);
   if (_success) {
-    write_native_event(_closure, _jt);
+    write_native_event(_closure, _jt, _type, _cpu_delta_ns);
   }
 }
 
-bool JfrThreadSampleClosure::sample_thread_in_java(JavaThread* thread, JfrStackFrame* frames, u4 max_frames) {
-  OSThreadSampler sampler(thread, *this, frames, max_frames);
+bool JfrThreadSampleClosure::sample_thread_in_java(JavaThread* thread, JfrStackFrame* frames, u4 max_frames, JfrSampleType type, jlong cpu_delta_ns) {
+  OSThreadSampler sampler(thread, *this, frames, max_frames, type, cpu_delta_ns);
   sampler.take_sample();
   /* We don't want to allocate any memory using malloc/etc while the thread
   * is stopped, so everything is stored in stack allocated memory until this
@@ -253,15 +294,20 @@ bool JfrThreadSampleClosure::sample_thread_in_java(JavaThread* thread, JfrStackF
   if (!sampler.success()) {
     return false;
   }
-  EventExecutionSample *event = &_events[_added_java - 1];
   traceid id = JfrStackTraceRepository::add(sampler.stacktrace());
   assert(id != 0, "Stacktrace id should not be 0");
-  event->set_stackTrace(id);
+  if (type == CPU_TIME_SAMPLE) {
+    EventCPUTimeSample* event = &_events_cpu[_added_cpu - 1];
+    event->set_stackTrace(id);
+  } else {
+    EventExecutionSample *event = &_events[_added_java - 1];
+    event->set_stackTrace(id);
+  }
   return true;
 }
 
-bool JfrThreadSampleClosure::sample_thread_in_native(JavaThread* thread, JfrStackFrame* frames, u4 max_frames) {
-  JfrNativeSamplerCallback cb(*this, thread, frames, max_frames);
+bool JfrThreadSampleClosure::sample_thread_in_native(JavaThread* thread, JfrStackFrame* frames, u4 max_frames, JfrSampleType type, jlong cpu_delta_ns) {
+  JfrNativeSamplerCallback cb(*this, thread, frames, max_frames, type, cpu_delta_ns);
   if (JfrOptionSet::sample_protection()) {
     os::ThreadCrashProtection crash_protection;
     if (!crash_protection.call(cb)) {
@@ -273,15 +319,21 @@ bool JfrThreadSampleClosure::sample_thread_in_native(JavaThread* thread, JfrStac
   if (!cb.success()) {
     return false;
   }
-  EventNativeMethodSample *event = &_events_native[_added_native - 1];
   traceid id = JfrStackTraceRepository::add(cb.stacktrace());
   assert(id != 0, "Stacktrace id should not be 0");
-  event->set_stackTrace(id);
+  if (type == CPU_TIME_SAMPLE) {
+    EventCPUTimeSample* event = &_events_cpu[_added_cpu - 1];
+    event->set_stackTrace(id);
+  } else {
+    EventNativeMethodSample *event = &_events_native[_added_native - 1];
+    event->set_stackTrace(id);
+  }
   return true;
 }
 
 static const uint MAX_NR_OF_JAVA_SAMPLES = 5;
 static const uint MAX_NR_OF_NATIVE_SAMPLES = 1;
+static const uint MAX_NR_OF_CPU_SAMPLES = 5;
 
 void JfrThreadSampleClosure::commit_events(JfrSampleType type) {
   if (JAVA_SAMPLE == type) {
@@ -289,21 +341,32 @@ void JfrThreadSampleClosure::commit_events(JfrSampleType type) {
     for (uint i = 0; i < _added_java; ++i) {
       _events[i].commit();
     }
-  } else {
-    assert(NATIVE_SAMPLE == type, "invariant");
+  } else if (NATIVE_SAMPLE == type) {
     assert(_added_native > 0 && _added_native <= MAX_NR_OF_NATIVE_SAMPLES, "invariant");
     for (uint i = 0; i < _added_native; ++i) {
       _events_native[i].commit();
     }
+  } else {
+    assert(CPU_TIME_SAMPLE == type, "invariant");
+    assert(_added_cpu > 0 && _added_cpu <= MAX_NR_OF_CPU_SAMPLES, "invariant");
+    for (uint i = 0; i < _added_cpu; ++i) {
+      _events_cpu[i].commit();
+    }
   }
 }
 
-JfrThreadSampleClosure::JfrThreadSampleClosure(EventExecutionSample* events, EventNativeMethodSample* events_native) :
+JfrThreadSampleClosure::JfrThreadSampleClosure(EventExecutionSample* events,
+                                               EventNativeMethodSample* events_native,
+                                               EventCPUTimeSample* events_cpu,
+                                               size_t cpu_interval_ms) :
   _events(events),
   _events_native(events_native),
+  _events_cpu(events_cpu),
   _self(Thread::current()),
   _added_java(0),
-  _added_native(0) {
+  _added_native(0),
+  _added_cpu(0),
+  _cpu_target_ns((jlong)MAX2<size_t>(cpu_interval_ms, 1) * NANOSECS_PER_MILLISEC) {
 }
 
 class JfrThreadSampler : public Thread {
@@ -314,8 +377,10 @@ class JfrThreadSampler : public Thread {
   JfrStackFrame* const _frames;
   JavaThread* _last_thread_java;
   JavaThread* _last_thread_native;
+  JavaThread* _last_thread_cpu;
   size_t _interval_java;
   size_t _interval_native;
+  size_t _interval_cpu;
   int _cur_index;
   const u4 _max_frames;
   volatile bool _disenrolled;
@@ -324,7 +389,7 @@ class JfrThreadSampler : public Thread {
   int find_index_of_JavaThread(JavaThread** t_list, uint length, JavaThread *target);
   JavaThread* next_thread(JavaThread** t_list, uint length, JavaThread* first_sampled, JavaThread* current);
   void task_stacktrace(JfrSampleType type, JavaThread** last_thread);
-  JfrThreadSampler(size_t interval_java, size_t interval_native, u4 max_frames);
+  JfrThreadSampler(size_t interval_java, size_t interval_native, size_t interval_cpu, u4 max_frames);
   ~JfrThreadSampler();
 
   void start_thread();
@@ -333,8 +398,10 @@ class JfrThreadSampler : public Thread {
   void disenroll();
   void set_java_interval(size_t interval) { _interval_java = interval; };
   void set_native_interval(size_t interval) { _interval_native = interval; };
+  void set_cpu_interval(size_t interval) { _interval_cpu = interval; };
   size_t get_java_interval() { return _interval_java; };
   size_t get_native_interval() { return _interval_native; };
+  size_t get_cpu_interval() { return _interval_cpu; };
 
  public:
   void run();
@@ -366,26 +433,56 @@ bool JfrThreadSampleClosure::do_sample_thread(JavaThread* thread, JfrStackFrame*
   }
   if (JAVA_SAMPLE == type) {
     if (thread_state_in_java(thread)) {
-      ret = sample_thread_in_java(thread, frames, max_frames);
+      ret = sample_thread_in_java(thread, frames, max_frames, JAVA_SAMPLE, 0);
+    }
+  } else if (NATIVE_SAMPLE == type) {
+    if (thread_state_in_native(thread)) {
+      ret = sample_thread_in_native(thread, frames, max_frames, NATIVE_SAMPLE, 0);
     }
   } else {
-    assert(NATIVE_SAMPLE == type, "invariant");
-    if (thread_state_in_native(thread)) {
-      ret = sample_thread_in_native(thread, frames, max_frames);
+    assert(CPU_TIME_SAMPLE == type, "invariant");
+    bool in_java = thread_state_in_java(thread);
+    bool in_native = !in_java && thread_state_in_native(thread);
+    if ((in_java || in_native) && thread->osthread() != NULL) {
+      jlong cpu_ns = os::thread_cpu_time(thread, true);
+      if (cpu_ns > 0) {
+        JfrThreadLocal* tl = thread->jfr_thread_local();
+        jlong last_ns = tl->cpu_time_sample_last_ns();
+        if (last_ns <= 0 && (cpu_ns < _cpu_target_ns || cpu_ns > 4 * _cpu_target_ns)) {
+          tl->set_cpu_time_sample_last_ns(cpu_ns);
+        } else {
+          if (last_ns < 0) {
+            last_ns = 0;
+          }
+          jlong delta_ns = cpu_ns - last_ns;
+          if (delta_ns >= _cpu_target_ns) {
+            if (in_java) {
+              ret = sample_thread_in_java(thread, frames, max_frames, CPU_TIME_SAMPLE, delta_ns);
+            } else {
+              ret = sample_thread_in_native(thread, frames, max_frames, CPU_TIME_SAMPLE, delta_ns);
+            }
+            if (ret) {
+              tl->set_cpu_time_sample_last_ns(cpu_ns);
+            }
+          }
+        }
+      }
     }
   }
   clear_transition_block(thread);
   return ret;
 }
 
-JfrThreadSampler::JfrThreadSampler(size_t interval_java, size_t interval_native, u4 max_frames) :
+JfrThreadSampler::JfrThreadSampler(size_t interval_java, size_t interval_native, size_t interval_cpu, u4 max_frames) :
   _sample(),
   _sampler_thread(NULL),
   _frames(JfrCHeapObj::new_array<JfrStackFrame>(max_frames)),
   _last_thread_java(NULL),
   _last_thread_native(NULL),
+  _last_thread_cpu(NULL),
   _interval_java(interval_java),
   _interval_native(interval_native),
+  _interval_cpu(interval_cpu),
   _cur_index(-1),
   _max_frames(max_frames),
   _disenrolled(true) {
@@ -486,22 +583,25 @@ void JfrThreadSampler::run() {
 
   jlong last_java_ms = get_monotonic_ms();
   jlong last_native_ms = last_java_ms;
+  jlong last_cpu_ms = last_java_ms;
   while (true) {
     if (!_sample.trywait()) {
       // disenrolled
       _sample.wait();
       last_java_ms = get_monotonic_ms();
       last_native_ms = last_java_ms;
+      last_cpu_ms = last_java_ms;
     }
     _sample.signal();
     jlong java_interval = _interval_java == 0 ? max_jlong : MAX2<jlong>(_interval_java, 1);
     jlong native_interval = _interval_native == 0 ? max_jlong : MAX2<jlong>(_interval_native, 1);
+    jlong cpu_interval = _interval_cpu == 0 ? max_jlong : MAX2<jlong>(_interval_cpu, 1);
 
     jlong now_ms = get_monotonic_ms();
 
     /*
-     * Let I be java_interval or native_interval.
-     * Let L be last_java_ms or last_native_ms.
+     * Let I be java_interval, native_interval, or cpu_interval.
+     * Let L be last_java_ms, last_native_ms, or last_cpu_ms.
      * Let N be now_ms.
      *
      * Interval, I, might be max_jlong so the addition
@@ -510,8 +610,9 @@ void JfrThreadSampler::run() {
      */
     jlong next_j = java_interval + (last_java_ms - now_ms);
     jlong next_n = native_interval + (last_native_ms - now_ms);
+    jlong next_c = cpu_interval + (last_cpu_ms - now_ms);
 
-    jlong sleep_to_next = MIN2<jlong>(next_j, next_n);
+    jlong sleep_to_next = MIN2<jlong>(MIN2<jlong>(next_j, next_n), next_c);
 
     if (sleep_to_next > 0) {
       os::naked_short_sleep(sleep_to_next);
@@ -525,6 +626,10 @@ void JfrThreadSampler::run() {
       task_stacktrace(NATIVE_SAMPLE, &_last_thread_native);
       last_native_ms = get_monotonic_ms();
     }
+    if ((next_c - sleep_to_next) <= 0) {
+      task_stacktrace(CPU_TIME_SAMPLE, &_last_thread_cpu);
+      last_cpu_ms = get_monotonic_ms();
+    }
   }
   delete this;
 }
@@ -534,9 +639,11 @@ void JfrThreadSampler::task_stacktrace(JfrSampleType type, JavaThread** last_thr
   ResourceMark rm;
   EventExecutionSample samples[MAX_NR_OF_JAVA_SAMPLES];
   EventNativeMethodSample samples_native[MAX_NR_OF_NATIVE_SAMPLES];
-  JfrThreadSampleClosure sample_task(samples, samples_native);
+  EventCPUTimeSample samples_cpu[MAX_NR_OF_CPU_SAMPLES];
+  JfrThreadSampleClosure sample_task(samples, samples_native, samples_cpu, _interval_cpu);
 
-  const uint sample_limit = JAVA_SAMPLE == type ? MAX_NR_OF_JAVA_SAMPLES : MAX_NR_OF_NATIVE_SAMPLES;
+  const uint sample_limit = (JAVA_SAMPLE == type) ? MAX_NR_OF_JAVA_SAMPLES :
+                            ((CPU_TIME_SAMPLE == type) ? MAX_NR_OF_CPU_SAMPLES : MAX_NR_OF_NATIVE_SAMPLES);
   uint num_samples = 0;
   JavaThread* start = NULL;
 
@@ -555,7 +662,7 @@ void JfrThreadSampler::task_stacktrace(JfrSampleType type, JavaThread** last_thr
       JavaThread* current = Threads::includes(*last_thread) ? *last_thread : NULL;
       JavaThread* start = NULL;
 
-      while (num_samples < sample_limit) {
+      while (index > 0 && num_samples < sample_limit) {
         current = next_thread(threads_list, index, start, current);
         if (current == NULL) {
           break;
@@ -574,8 +681,8 @@ void JfrThreadSampler::task_stacktrace(JfrSampleType type, JavaThread** last_thr
       FREE_C_HEAP_ARRAY(JavaThread *, threads_list, mtInternal);
     }
     sample_time.stop();
-    if (LogJFR && Verbose) tty->print_cr("JFR thread sampling done in %3.7f secs with %d java %d native samples",
-                   sample_time.seconds(), sample_task.java_entries(), sample_task.native_entries());
+    if (LogJFR && Verbose) tty->print_cr("JFR thread sampling done in %3.7f secs with %d java %d native %d cpu samples",
+                   sample_time.seconds(), sample_task.java_entries(), sample_task.native_entries(), sample_task.cpu_entries());
   }
   if (num_samples > 0) {
     sample_task.commit_events(type);
@@ -609,41 +716,48 @@ JfrThreadSampling::~JfrThreadSampling() {
   }
 }
 
-static void log(size_t interval_java, size_t interval_native) {
-  if (LogJFR) tty->print_cr("Updated thread sampler for java: " SIZE_FORMAT "  ms, native " SIZE_FORMAT " ms", interval_java, interval_native);
+static void log(size_t interval_java, size_t interval_native, size_t interval_cpu) {
+  if (LogJFR) tty->print_cr("Updated thread sampler for java: " SIZE_FORMAT " ms, native " SIZE_FORMAT " ms, cpu " SIZE_FORMAT " ms",
+                            interval_java, interval_native, interval_cpu);
 }
 
-void JfrThreadSampling::start_sampler(size_t interval_java, size_t interval_native) {
+void JfrThreadSampling::start_sampler(size_t interval_java, size_t interval_native, size_t interval_cpu) {
   assert(_sampler == NULL, "invariant");
   if (LogJFR) tty->print_cr("Enrolling thread sampler");
-  _sampler = new JfrThreadSampler(interval_java, interval_native, JfrOptionSet::stackdepth());
+  _sampler = new JfrThreadSampler(interval_java, interval_native, interval_cpu, JfrOptionSet::stackdepth());
   _sampler->start_thread();
   _sampler->enroll();
 }
 
-void JfrThreadSampling::set_sampling_interval(bool java_interval, size_t period) {
+void JfrThreadSampling::set_sampling_interval(int sample_kind, size_t period) {
   size_t interval_java = 0;
   size_t interval_native = 0;
+  size_t interval_cpu = 0;
   if (_sampler != NULL) {
     interval_java = _sampler->get_java_interval();
     interval_native = _sampler->get_native_interval();
+    interval_cpu = _sampler->get_cpu_interval();
   }
-  if (java_interval) {
+  if (sample_kind == JAVA_SAMPLE) {
     interval_java = period;
-  } else {
+  } else if (sample_kind == NATIVE_SAMPLE) {
     interval_native = period;
+  } else if (sample_kind == CPU_TIME_SAMPLE) {
+    interval_cpu = period;
   }
-  if (interval_java > 0 || interval_native > 0) {
+  if (interval_java > 0 || interval_native > 0 || interval_cpu > 0) {
     if (_sampler == NULL) {
-      if (LogJFR) tty->print_cr("Creating thread sampler for java:%zu ms, native %zu ms", interval_java, interval_native);
-      start_sampler(interval_java, interval_native);
+      if (LogJFR) tty->print_cr("Creating thread sampler for java:%zu ms, native %zu ms, cpu %zu ms",
+                                interval_java, interval_native, interval_cpu);
+      start_sampler(interval_java, interval_native, interval_cpu);
     } else {
       _sampler->set_java_interval(interval_java);
       _sampler->set_native_interval(interval_native);
+      _sampler->set_cpu_interval(interval_cpu);
       _sampler->enroll();
     }
     assert(_sampler != NULL, "invariant");
-    log(interval_java, interval_native);
+    log(interval_java, interval_native, interval_cpu);
   } else if (_sampler != NULL) {
     _sampler->disenroll();
   }
@@ -653,14 +767,21 @@ void JfrThreadSampling::set_java_sample_interval(size_t period) {
   if (_instance == NULL && 0 == period) {
     return;
   }
-  instance().set_sampling_interval(true, period);
+  instance().set_sampling_interval(JAVA_SAMPLE, period);
 }
 
 void JfrThreadSampling::set_native_sample_interval(size_t period) {
   if (_instance == NULL && 0 == period) {
     return;
   }
-  instance().set_sampling_interval(false, period);
+  instance().set_sampling_interval(NATIVE_SAMPLE, period);
+}
+
+void JfrThreadSampling::set_cpu_time_sample_interval(size_t period) {
+  if (_instance == NULL && 0 == period) {
+    return;
+  }
+  instance().set_sampling_interval(CPU_TIME_SAMPLE, period);
 }
 
 void JfrThreadSampling::on_javathread_suspend(JavaThread* thread) {

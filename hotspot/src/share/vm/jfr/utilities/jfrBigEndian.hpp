@@ -26,6 +26,7 @@
 #define SHARE_VM_JFR_UTILITIES_JFRBIGENDIAN_HPP
 
 #include "memory/allocation.hpp"
+#include "runtime/globals.hpp"
 #include "utilities/macros.hpp"
 #ifdef TARGET_ARCH_x86
 # include "bytes_x86.hpp"
@@ -41,6 +42,12 @@
 #endif
 #ifdef TARGET_ARCH_ppc
 # include "bytes_ppc.hpp"
+#endif
+#ifdef TARGET_ARCH_aarch64
+# include "bytes_aarch64.hpp"
+#endif
+#ifdef TARGET_ARCH_riscv
+# include "bytes_riscv.hpp"
 #endif
 
 #ifndef VM_LITTLE_ENDIAN
@@ -116,6 +123,8 @@ inline T JfrBigEndian::read_unaligned(const address location) {
 inline bool JfrBigEndian::platform_supports_unaligned_reads(void) {
 #if defined(IA32) || defined(AMD64) || defined(PPC) || defined(S390)
   return true;
+#elif defined(RISCV)
+  return !AvoidUnalignedAccesses;
 #elif defined(SPARC) || defined(ARM) || defined(AARCH64)
   return false;
 #else

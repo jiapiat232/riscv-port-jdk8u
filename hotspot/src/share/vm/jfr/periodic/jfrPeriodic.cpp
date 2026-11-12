@@ -41,6 +41,7 @@
 #include "jfr/recorder/jfrRecorder.hpp"
 #include "jfr/support/jfrThreadId.hpp"
 #include "jfr/utilities/jfrTime.hpp"
+#include "jfr/utilities/jfrTimeConverter.hpp"
 #include "jfrfiles/jfrPeriodic.hpp"
 #include "memory/heapInspection.hpp"
 #include "memory/resourceArea.hpp"
@@ -54,9 +55,15 @@
 #include "runtime/vmThread.hpp"
 #include "services/classLoadingService.hpp"
 #include "services/management.hpp"
+#include "services/memBaseline.hpp"
+#include "services/memTracker.hpp"
+#include "services/nmtCommon.hpp"
 #include "services/threadService.hpp"
 #include "utilities/exceptions.hpp"
 #include "utilities/globalDefinitions.hpp"
+#ifdef LINUX
+#include <sys/sysinfo.h>
+#endif
 
 /**
  *  JfrPeriodic class
@@ -95,6 +102,8 @@ TRACE_REQUEST_FUNC(OSInformation) {
 TRACE_REQUEST_FUNC(ExecutionSample) {
 }
 TRACE_REQUEST_FUNC(NativeMethodSample) {
+}
+TRACE_REQUEST_FUNC(CPUTimeSample) {
 }
 
 TRACE_REQUEST_FUNC(ThreadDump) {
@@ -557,4 +566,159 @@ TRACE_REQUEST_FUNC(CodeSweeperConfiguration) {
   event.set_sweeperEnabled(MethodFlushing);
   event.set_flushingEnabled(UseCodeCacheFlushing);
   event.commit();
+}
+
+static void send_compiler_queue_utilization(u8 compiler_id, CompileQueue* queue, int thread_count,
+                                            uint64_t* last_added, uint64_t* last_removed, JfrTicks* last_sample) {
+  if (queue == NULL) {
+    return;
+  }
+  JfrTicks cur_time = JfrTicks::now();
+  uint64_t cur_added = queue->get_total_added();
+  uint64_t cur_removed = queue->get_total_removed();
+  int cur_size = queue->size();
+  int peak_size = queue->get_peak_size();
+
+  uint64_t added_delta = cur_added >= *last_added ? (cur_added - *last_added) : 0;
+  uint64_t removed_delta = cur_removed >= *last_removed ? (cur_removed - *last_removed) : 0;
+
+  s8 added_rate = 0;
+  s8 removed_rate = 0;
+  if (last_sample->value() != 0) {
+    JfrTickspan interval = cur_time - *last_sample;
+    jlong interval_ns = JfrTimeConverter::counter_to_nanos(interval.value());
+    if (interval_ns > 0) {
+      added_rate = (s8)((double)added_delta * NANOSECS_PER_SEC / (double)interval_ns);
+      removed_rate = (s8)((double)removed_delta * NANOSECS_PER_SEC / (double)interval_ns);
+    }
+  }
+
+  *last_added = cur_added;
+  *last_removed = cur_removed;
+  *last_sample = cur_time;
+
+  EventCompilerQueueUtilization event(UNTIMED);
+  event.set_starttime(cur_time);
+  event.set_endtime(cur_time);
+  event.set_compiler(compiler_id);
+  event.set_addedRate(added_rate);
+  event.set_removedRate(removed_rate);
+  event.set_queueSize((s8)cur_size);
+  event.set_peakQueueSize((s8)peak_size);
+  event.set_addedCount((s8)added_delta);
+  event.set_removedCount((s8)removed_delta);
+  event.set_totalAddedCount((s8)cur_added);
+  event.set_totalRemovedCount((s8)cur_removed);
+  event.set_compilerThreadCount(thread_count);
+  event.commit();
+}
+
+TRACE_REQUEST_FUNC(CompilerQueueUtilization) {
+  static uint64_t c1_last_added = 0;
+  static uint64_t c1_last_removed = 0;
+  static JfrTicks c1_last_sample;
+  static uint64_t c2_last_added = 0;
+  static uint64_t c2_last_removed = 0;
+  static JfrTicks c2_last_sample;
+
+  send_compiler_queue_utilization(1 /* c1 */, CompileBroker::c1_compile_queue(),
+                                  CompileBroker::get_c1_thread_count(),
+                                  &c1_last_added, &c1_last_removed, &c1_last_sample);
+  send_compiler_queue_utilization(2 /* c2 */, CompileBroker::c2_compile_queue(),
+                                  CompileBroker::get_c2_thread_count(),
+                                  &c2_last_added, &c2_last_removed, &c2_last_sample);
+}
+
+TRACE_REQUEST_FUNC(NativeMemoryUsage) {
+#if INCLUDE_NMT
+  if (MemTracker::tracking_level() < NMT_summary) {
+    return;
+  }
+  MemBaseline baseline;
+  if (!baseline.baseline(true)) {
+    return;
+  }
+  JfrTicks timestamp = JfrTicks::now();
+  for (int i = 0; i < mt_number_of_types; ++i) {
+    MEMFLAGS flag = NMTUtil::index_to_flag(i);
+    if (flag == mtNone) {
+      continue;
+    }
+    MallocMemory* mm = baseline.malloc_memory(flag);
+    size_t malloc_sz = mm->malloc_size() + mm->arena_size();
+    size_t vm_reserved = baseline.virtual_memory(flag)->reserved();
+    size_t vm_committed = baseline.virtual_memory(flag)->committed();
+    EventNativeMemoryUsage event(UNTIMED);
+    event.set_starttime(timestamp);
+    event.set_endtime(timestamp);
+    event.set_type((u8)i);
+    event.set_reserved((u8)(malloc_sz + vm_reserved));
+    event.set_committed((u8)(malloc_sz + vm_committed));
+    event.commit();
+  }
+#endif // INCLUDE_NMT
+}
+
+TRACE_REQUEST_FUNC(NativeMemoryUsageTotal) {
+#if INCLUDE_NMT
+  if (MemTracker::tracking_level() < NMT_summary) {
+    return;
+  }
+  MemBaseline baseline;
+  if (!baseline.baseline(true)) {
+    return;
+  }
+  JfrTicks timestamp = JfrTicks::now();
+  EventNativeMemoryUsageTotal event(UNTIMED);
+  event.set_starttime(timestamp);
+  event.set_endtime(timestamp);
+  event.set_reserved((u8)baseline.total_reserved_memory());
+  event.set_committed((u8)baseline.total_committed_memory());
+  event.commit();
+#endif // INCLUDE_NMT
+}
+
+TRACE_REQUEST_FUNC(ResidentSetSize) {
+#ifdef LINUX
+  FILE* fp = fopen("/proc/self/status", "r");
+  if (fp == NULL) {
+    return;
+  }
+  u8 rss_bytes = 0;
+  u8 hwm_bytes = 0;
+  bool found_rss = false;
+  char line[256];
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    unsigned long long kb = 0;
+    if (strncmp(line, "VmRSS:", 6) == 0 && sscanf(line + 6, "%llu", &kb) == 1) {
+      rss_bytes = (u8)kb * 1024ULL;
+      found_rss = true;
+    } else if (strncmp(line, "VmHWM:", 6) == 0 && sscanf(line + 6, "%llu", &kb) == 1) {
+      hwm_bytes = (u8)kb * 1024ULL;
+    }
+  }
+  fclose(fp);
+  if (found_rss) {
+    if (hwm_bytes < rss_bytes) {
+      hwm_bytes = rss_bytes;
+    }
+    EventResidentSetSize event;
+    event.set_size(rss_bytes);
+    event.set_peak(hwm_bytes);
+    event.commit();
+  }
+#endif // LINUX
+}
+
+TRACE_REQUEST_FUNC(SwapSpace) {
+#ifdef LINUX
+  struct sysinfo si;
+  if (sysinfo(&si) == 0) {
+    u8 unit = si.mem_unit > 0 ? (u8)si.mem_unit : 1ULL;
+    EventSwapSpace event;
+    event.set_totalSize((s8)((u8)si.totalswap * unit));
+    event.set_freeSize((s8)((u8)si.freeswap * unit));
+    event.commit();
+  }
+#endif // LINUX
 }

@@ -907,6 +907,122 @@
     <Field type="ulong" name="value" label="Value" />
   </Event>
 
+  <Event name="Deoptimization" category="Java Virtual Machine, Compiler" label="Deoptimization"
+    description="Detection of an uncommon situation in a compiled method which may lead to deoptimization"
+    thread="true" stackTrace="true" startTime="false" experimental="true">
+    <Field type="uint" name="compileId" label="Compilation Identifier" relation="CompileId" />
+    <Field type="CompilerType" name="compiler" label="Compiler" />
+    <Field type="Method" name="method" label="Method" />
+    <Field type="int" name="lineNumber" label="Line Number" />
+    <Field type="int" name="bci" label="Bytecode Index" />
+    <Field type="Bytecode" name="instruction" label="Instruction" />
+    <Field type="DeoptimizationReason" name="reason" label="Reason" />
+    <Field type="DeoptimizationAction" name="action" label="Action" />
+  </Event>
+
+  <Event name="JITRestart" category="Java Virtual Machine, Compiler" label="JIT Restart"
+    description="Restart of the JIT compilers after compilation was stopped"
+    thread="true" stackTrace="false" startTime="false" experimental="true">
+    <Field type="ulong" contentType="bytes" name="freedMemory" label="Freed Memory" />
+    <Field type="ulong" contentType="bytes" name="codeCacheMaxCapacity" label="Code Cache Maximum Capacity" />
+  </Event>
+
+  <Event name="CompilerQueueUtilization" category="Java Virtual Machine, Compiler" label="Compiler Queue Utilization"
+    description="Utilization and throughput statistics for JIT compiler queues"
+    period="everyChunk" startTime="false" experimental="true">
+    <Field type="CompilerType" name="compiler" label="Compiler" />
+    <Field type="long" contentType="hertz" name="addedRate" label="Requests Added Rate" description="Compilation requests added per second" />
+    <Field type="long" contentType="hertz" name="removedRate" label="Requests Removed Rate" description="Compilation requests removed per second" />
+    <Field type="long" name="queueSize" label="Queue Size" />
+    <Field type="long" name="peakQueueSize" label="Peak Queue Size" />
+    <Field type="long" name="addedCount" label="Requests Added" />
+    <Field type="long" name="removedCount" label="Requests Removed" />
+    <Field type="long" name="totalAddedCount" label="Total Requests Added" />
+    <Field type="long" name="totalRemovedCount" label="Total Requests Removed" />
+    <Field type="int" name="compilerThreadCount" label="Compiler Thread Count" />
+  </Event>
+
+  <Event name="SystemGC" category="Java Virtual Machine, GC, Collector" label="System GC"
+    description="Explicit garbage collection invoked by the user"
+    thread="true" stackTrace="true" startTime="true" experimental="true">
+    <Field type="boolean" name="invokedConcurrent" label="Invoked Concurrent" />
+  </Event>
+
+  <Event name="HeapDump" category="Java Virtual Machine, Diagnostics" label="Heap Dump"
+    description="Information about a successfully written Java heap dump"
+    thread="true" stackTrace="true" startTime="true" experimental="true">
+    <Field type="string" name="destination" label="Destination Path" />
+    <Field type="long" contentType="bytes" name="size" label="Size" />
+    <Field type="boolean" name="gcBeforeDump" label="GC Before Dump" />
+    <Field type="boolean" name="onOutOfMemoryError" label="Heap Dump on Out of Memory Error" />
+  </Event>
+
+  <Event name="NativeMemoryUsage" category="Java Virtual Machine, Memory" label="Native Memory Usage Per Type"
+    description="Native memory usage for a given memory type in the JVM"
+    period="everyChunk" startTime="false" experimental="true">
+    <Field type="NMTType" name="type" label="Memory Type" description="Type used for the native memory allocation" />
+    <Field type="ulong" contentType="bytes" name="reserved" label="Reserved Memory" description="Reserved bytes for this memory type" />
+    <Field type="ulong" contentType="bytes" name="committed" label="Committed Memory" description="Committed bytes for this memory type" />
+  </Event>
+
+  <Event name="NativeMemoryUsageTotal" category="Java Virtual Machine, Memory" label="Total Native Memory Usage"
+    description="Total native memory usage tracked by Native Memory Tracking"
+    period="everyChunk" startTime="false" experimental="true">
+    <Field type="ulong" contentType="bytes" name="reserved" label="Reserved Memory" description="Total amount of reserved bytes for the JVM" />
+    <Field type="ulong" contentType="bytes" name="committed" label="Committed Memory" description="Total amount of committed bytes for the JVM" />
+  </Event>
+
+  <Event name="ResidentSetSize" category="Java Virtual Machine, Memory" label="Resident Set Size"
+    description="Resident set size of the JVM process"
+    thread="false" period="everyChunk" startTime="false" experimental="true">
+    <Field type="ulong" contentType="bytes" name="size" label="Resident Set Size" description="Resident set size of the process" />
+    <Field type="ulong" contentType="bytes" name="peak" label="Resident Set Size Peak Value" description="Resident set size peak value of the process" />
+  </Event>
+
+  <Event name="SwapSpace" category="Operating System, Memory" label="Swap Space"
+    description="Operating system swap space usage"
+    period="everyChunk" startTime="false" experimental="true">
+    <Field type="long" contentType="bytes" name="totalSize" label="Total Size" description="Total swap space available to the operating system" />
+    <Field type="long" contentType="bytes" name="freeSize" label="Free Size" description="Free swap space available to the operating system" />
+  </Event>
+
+  <Event name="ObjectAllocationSample" category="Java Application" label="Object Allocation Sample"
+    description="Rate-throttled object allocation sample weighted by bytes allocated"
+    thread="true" stackTrace="true" startTime="false" experimental="true">
+    <Field type="Class" name="objectClass" label="Object Class" description="Class of allocated object" />
+    <Field type="long" contentType="bytes" name="weight" label="Sample Weight" description="Relative weight of the sample in allocated bytes" />
+  </Event>
+
+  <Event name="CPUTimeSample" category="Java Virtual Machine, Profiling" label="CPU Time Sample"
+    description="Snapshot of a thread stack sampled by per-thread CPU time"
+    period="everyChunk" experimental="true">
+    <Field type="Thread" name="sampledThread" label="Thread" />
+    <Field type="StackTrace" name="stackTrace" label="Stack Trace" />
+    <Field type="ThreadState" name="state" label="Thread State" />
+    <Field type="long" contentType="nanos" name="samplingPeriod" label="CPU Time Sampling Period" />
+    <Field type="boolean" name="biased" label="Biased" />
+  </Event>
+
+  <Type name="CompilerType" label="Compiler Type" experimental="true">
+    <Field type="string" name="compiler" label="Compiler" />
+  </Type>
+
+  <Type name="DeoptimizationReason" label="Deoptimization Reason" experimental="true">
+    <Field type="string" name="reason" label="Reason" />
+  </Type>
+
+  <Type name="DeoptimizationAction" label="Deoptimization Action" experimental="true">
+    <Field type="string" name="action" label="Action" />
+  </Type>
+
+  <Type name="Bytecode" label="Bytecode Instruction" experimental="true">
+    <Field type="string" name="bytecode" label="Instruction" />
+  </Type>
+
+  <Type name="NMTType" label="Native Memory Tracking Type" experimental="true">
+    <Field type="string" name="type" label="Type" />
+  </Type>
+
   <Type name="ZStatisticsCounterType" label="Z Statistics Counter">
     <Field type="string" name="counter" label="Counter" />
   </Type>

@@ -48,30 +48,64 @@ void RegisterMap::check_location_valid() {
 }
 #endif
 
+// Helper: detect RISC-V return instruction (`ret` = `jalr x0, x1, 0` = 0x00008067 or RVC `c.jr ra` = 0x8082)
+// where compiled epilog has already popped the callee stack frame (`sp == caller_sp`).
+static inline bool is_riscv_ret_insn(address pc) {
+  if (pc == NULL || ((uintptr_t)pc & 0x1) != 0) {
+    return false;
+  }
+  uint16_t low16 = *(uint16_t*)pc;
+  if (low16 == 0x8082) { // c.jr ra
+    return true;
+  }
+  if ((low16 & 0x3) == 0x3) {
+    uint16_t high16 = *((uint16_t*)pc + 1);
+    uint32_t insn32 = ((uint32_t)high16 << 16) | (uint32_t)low16;
+    if (insn32 == 0x00008067) { // jalr zero, ra, 0
+      return true;
+    }
+  }
+  return false;
+}
+
 // Profiling/safepoint support
 bool frame::safe_for_sender(JavaThread *thread) {
   address   sp = (address)_sp;
   address   fp = (address)_fp;
   address   unextended_sp = (address)_unextended_sp;
 
+  // Alignment checks prevent unaligned faults on strict RISC-V cores during async profiling
+  if (sp == NULL || unextended_sp == NULL ||
+      ((intptr_t)sp & (wordSize - 1)) != 0 ||
+      ((intptr_t)unextended_sp & (wordSize - 1)) != 0) {
+    return false;
+  }
+
   // consider stack guards when trying to determine "safe" stack pointers
   static size_t stack_guard_size = os::uses_stack_guard_pages() ? (StackYellowPages + StackRedPages) * os::vm_page_size() : 0;
   size_t usable_stack_size = thread->stack_size() - stack_guard_size;
+  address stack_base = thread->stack_base();
+  address stack_limit = stack_base - thread->stack_size();
+  address usable_stack_limit = stack_base - usable_stack_size;
 
   // sp must be within the usable part of the stack (not in guards)
-  bool sp_safe = (sp < thread->stack_base()) &&
-                 (sp >= thread->stack_base() - usable_stack_size);
-
+  bool sp_safe = (sp < stack_base) && (sp >= usable_stack_limit);
   if (!sp_safe) {
     return false;
   }
 
-  bool unextended_sp_safe = (unextended_sp < thread->stack_base());
+  // unextended_sp must be within full thread stack bounds (fixes NULL/garbage lower-bound deref)
+  bool unextended_sp_safe = (unextended_sp < stack_base) && (unextended_sp >= stack_limit);
   if (!unextended_sp_safe) {
     return false;
   }
 
-  bool fp_safe = (fp < thread->stack_base() && (fp > sp) && (((fp + (return_addr_offset * sizeof(void*))) < thread->stack_base())));
+  bool fp_safe = (fp != NULL) &&
+                 (((intptr_t)fp & (wordSize - 1)) == 0) &&
+                 (fp < stack_base) &&
+                 (fp > sp) &&
+                 ((fp + (return_addr_offset * sizeof(void*))) < stack_base) &&
+                 ((fp + (link_offset * sizeof(void*))) >= usable_stack_limit);
 
   if (_cb != NULL) {
     if (!_cb->is_frame_complete_at(_pc)) {
@@ -84,12 +118,19 @@ bool frame::safe_for_sender(JavaThread *thread) {
       return false;
     }
 
+    // In compiled RISC-V epilogs, remove_frame() increments sp back to caller_sp
+    // before executing `ret`; unwinding via `sp + frame_size()` at `ret` would
+    // misread above caller_sp and skip/corrupt the caller frame.
+    if (_cb->is_nmethod() && !is_interpreted_frame() && is_riscv_ret_insn(_pc)) {
+      return false;
+    }
+
     // Entry frame checks
     if (is_entry_frame()) {
       if (!fp_safe) return false;
 
       address jcw = (address)entry_frame_call_wrapper();
-      bool jcw_safe = (jcw < thread->stack_base()) && (jcw > fp);
+      bool jcw_safe = (jcw < stack_base) && (jcw > fp);
       return jcw_safe;
     }
 
@@ -108,19 +149,32 @@ bool frame::safe_for_sender(JavaThread *thread) {
       sender_unextended_sp = (intptr_t*) this->fp()[interpreter_frame_sender_sp_offset];
       saved_fp = (intptr_t*) this->fp()[link_offset];
 
+      if ((address)sender_sp > stack_base || (address)sender_sp < usable_stack_limit ||
+          (address)sender_unextended_sp > stack_base || (address)sender_unextended_sp < stack_limit ||
+          ((intptr_t)sender_unextended_sp & (wordSize - 1)) != 0) {
+        return false;
+      }
     } else {
       if (_cb->frame_size() <= 0) {
         return false;
       }
 
       sender_sp = _unextended_sp + _cb->frame_size();
+      // Validate sender_sp bounds BEFORE dereferencing return_addr_offset (-1) and link_offset (-2)
+      if ((address)sender_sp > stack_base ||
+          (address)(sender_sp + frame::link_offset) < stack_limit) {
+        return false;
+      }
+
       sender_unextended_sp = sender_sp;
       sender_pc = (address) *(sender_sp + frame::return_addr_offset);
       saved_fp = (intptr_t*) *(sender_sp + frame::link_offset);
     }
 
     if (Interpreter::contains(sender_pc)) {
-      bool saved_fp_safe = ((address)saved_fp < thread->stack_base()) && (saved_fp > sender_sp);
+      bool saved_fp_safe = ((address)saved_fp < stack_base) &&
+                           (saved_fp > sender_sp) &&
+                           (((intptr_t)saved_fp & (wordSize - 1)) == 0);
       if (!saved_fp_safe) {
         return false;
       }
@@ -147,23 +201,24 @@ bool frame::safe_for_sender(JavaThread *thread) {
     }
 
     if (StubRoutines::returns_to_call_stub(sender_pc)) {
-      bool saved_fp_safe = ((address)saved_fp < thread->stack_base()) && (saved_fp > sender_sp);
+      bool saved_fp_safe = ((address)saved_fp < stack_base) &&
+                           (saved_fp > sender_sp) &&
+                           (((intptr_t)saved_fp & (wordSize - 1)) == 0);
       if (!saved_fp_safe) {
         return false;
       }
 
       frame sender(sender_sp, sender_unextended_sp, saved_fp, sender_pc);
       address jcw = (address)sender.entry_frame_call_wrapper();
-      bool jcw_safe = (jcw < thread->stack_base()) && (jcw > (address)sender.fp());
+      bool jcw_safe = (jcw < stack_base) && (jcw > (address)sender.fp());
       return jcw_safe;
     }
 
-    if (sender_blob->is_nmethod()) {
-      nmethod* nm = sender_blob->as_nmethod_or_null();
-      if (nm != NULL) {
-        if (nm->is_deopt_mh_entry(sender_pc) || nm->is_deopt_entry(sender_pc)) {
-          return false;
-        }
+    nmethod* nm = sender_blob->as_nmethod_or_null();
+    if (nm != NULL) {
+      if (nm->is_deopt_mh_entry(sender_pc) || nm->is_deopt_entry(sender_pc) ||
+          (nm->method() != NULL && nm->method()->is_method_handle_intrinsic())) {
+        return false;
       }
     }
 
@@ -172,16 +227,39 @@ bool frame::safe_for_sender(JavaThread *thread) {
       return false;
     }
 
+    // Reject non-nmethod blobs (e.g. RuntimeStub / SafepointBlob) that cannot be
+    // unwound without a RegisterMap during async profiling (matches JDK 27 frame_riscv.cpp).
+    if (!sender_blob->is_nmethod()) {
+      return false;
+    }
+
     intptr_t* potential_elements = sender_sp - sender_blob->frame_size();
-    if (potential_elements < (intptr_t*)thread->stack_base() - usable_stack_size) {
+    if ((address)potential_elements < usable_stack_limit) {
       return false;
     }
 
     return true;
   }
 
-  // Must be an interpreted frame that was not recognized by code cache (e.g. initial setup)
-  return false;
+  // Native C-compiled frame: validate frame-pointer chain before unwinding
+  if (!fp_safe) {
+    return false;
+  }
+
+  address sender_fp = (address)this->link();
+  if (sender_fp == NULL ||
+      ((intptr_t)sender_fp & (wordSize - 1)) != 0 ||
+      sender_fp <= fp ||
+      sender_fp >= stack_base ||
+      (sender_fp + (return_addr_offset * sizeof(void*))) >= stack_base) {
+    return false;
+  }
+
+  if ((address)this->fp()[return_addr_offset] == NULL) {
+    return false;
+  }
+
+  return true;
 }
 
 void frame::patch_pc(Thread* thread, address pc) {
@@ -374,6 +452,20 @@ bool frame::is_interpreted_frame_valid(JavaThread* thread) const {
     return false;
   }
   if (fp() <= sp()) {
+    return false;
+  }
+
+  static size_t stack_guard_size = os::uses_stack_guard_pages() ? (StackYellowPages + StackRedPages) * os::vm_page_size() : 0;
+  address stack_base = thread->stack_base();
+  address usable_stack_limit = stack_base - (thread->stack_size() - stack_guard_size);
+  address method_slot = (address)interpreter_frame_method_addr();
+  address cache_slot = (address)interpreter_frame_cache_addr();
+  address locals_slot = (address)interpreter_frame_locals_addr();
+  address bcx_slot = (address)addr_at(interpreter_frame_bcx_offset);
+  if (method_slot < usable_stack_limit || method_slot + wordSize > stack_base ||
+      cache_slot < usable_stack_limit || cache_slot + wordSize > stack_base ||
+      locals_slot < usable_stack_limit || locals_slot + wordSize > stack_base ||
+      bcx_slot < usable_stack_limit || bcx_slot + wordSize > stack_base) {
     return false;
   }
 

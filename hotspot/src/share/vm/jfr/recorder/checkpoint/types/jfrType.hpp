@@ -127,6 +127,31 @@ class ThreadStateConstant : public JfrSerializer {
   void serialize(JfrCheckpointWriter& writer);
 };
 
+class CompilerTypeConstant : public JfrSerializer {
+ public:
+  void serialize(JfrCheckpointWriter& writer);
+};
+
+class DeoptimizationReasonConstant : public JfrSerializer {
+ public:
+  void serialize(JfrCheckpointWriter& writer);
+};
+
+class DeoptimizationActionConstant : public JfrSerializer {
+ public:
+  void serialize(JfrCheckpointWriter& writer);
+};
+
+class BytecodeConstant : public JfrSerializer {
+ public:
+  void serialize(JfrCheckpointWriter& writer);
+};
+
+class NMTTypeConstant : public JfrSerializer {
+ public:
+  void serialize(JfrCheckpointWriter& writer);
+};
+
 class JfrThreadConstant : public JfrSerializer {
  private:
   JavaThread* _thread;

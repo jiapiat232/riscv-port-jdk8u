@@ -78,7 +78,8 @@ public final class MetadataRepository {
                 // annotations, such as Period and Threshold.
                 if (pEventType.hasPeriod()) {
                     pEventType.setEventHook(true);
-                    if (!(Type.EVENT_NAME_PREFIX + "ExecutionSample").equals(type.getName())) {
+                    if (!(Type.EVENT_NAME_PREFIX + "ExecutionSample").equals(type.getName())
+                            && !(Type.EVENT_NAME_PREFIX + "CPUTimeSample").equals(type.getName())) {
                         requestHooks.add(new RequestHook(pEventType));
                     }
                 }

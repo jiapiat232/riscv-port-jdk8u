@@ -31,6 +31,7 @@
 #include "interpreter/bytecode.hpp"
 #include "interpreter/interpreter.hpp"
 #include "interpreter/oopMapCache.hpp"
+#include "jfr/jfrEvents.hpp"
 #include "memory/allocation.inline.hpp"
 #include "memory/oopFactory.hpp"
 #include "memory/resourceArea.hpp"
@@ -1364,6 +1365,29 @@ JRT_ENTRY(void, Deoptimization::uncommon_trap_inner(JavaThread* thread, jint tra
 
     // Record this event in the histogram.
     gather_statistics(reason, action, trap_bc);
+
+#if INCLUDE_JFR
+    if (EventDeoptimization::is_enabled()) {
+      EventDeoptimization event;
+      u8 comp_type = 0; // interpreter
+      if (nm->is_compiled_by_c1()) {
+        comp_type = 1;
+      } else if (nm->is_compiled_by_c2()) {
+        comp_type = 2;
+      } else if (nm->is_compiled_by_shark()) {
+        comp_type = 3;
+      }
+      event.set_compileId((unsigned)nm->compile_id());
+      event.set_compiler(comp_type);
+      event.set_method(trap_method());
+      event.set_lineNumber(trap_method->line_number_from_bci(trap_bci));
+      event.set_bci(trap_bci);
+      event.set_instruction((u8)trap_bc);
+      event.set_reason((u8)reason);
+      event.set_action((u8)action);
+      event.commit();
+    }
+#endif
 
     // Ensure that we can record deopt. history:
     // Need MDO to record RTM code generation state.

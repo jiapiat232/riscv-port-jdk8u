@@ -27,6 +27,7 @@
 #include "classfile/systemDictionary.hpp"
 #include "classfile/vmSymbols.hpp"
 #include "gc_implementation/shared/vmGCOperations.hpp"
+#include "jfr/jfrEvents.hpp"
 #include "memory/gcLocker.inline.hpp"
 #include "memory/genCollectedHeap.hpp"
 #include "memory/universe.hpp"
@@ -1926,6 +1927,8 @@ PRAGMA_FORMAT_NONLITERAL_IGNORED_EXTERNAL
 int HeapDumper::dump(const char* path) {
   assert(path != NULL && strlen(path) > 0, "path missing");
 
+  EventHeapDump event;
+
   // print message in interactive case
   if (print_to_tty()) {
     tty->print_cr("Dumping heap to %s ...", path);
@@ -1965,6 +1968,14 @@ int HeapDumper::dump(const char* path) {
     } else {
       tty->print_cr("Dump file is incomplete: %s", writer.error());
     }
+  }
+
+  if (writer.error() == NULL && event.should_commit()) {
+    event.set_destination(path);
+    event.set_size((s8)writer.bytes_written());
+    event.set_gcBeforeDump(_gc_before_heap_dump);
+    event.set_onOutOfMemoryError(_oome);
+    event.commit();
   }
 
   return (writer.error() == NULL) ? 0 : -1;

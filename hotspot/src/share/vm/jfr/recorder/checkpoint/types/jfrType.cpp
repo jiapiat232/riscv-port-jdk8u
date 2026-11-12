@@ -30,6 +30,7 @@
 #include "gc_interface/gcName.hpp"
 #include "gc_implementation/shared/gcTrace.hpp"
 #include "gc_implementation/shared/gcWhen.hpp"
+#include "interpreter/bytecodes.hpp"
 #include "jfr/leakprofiler/checkpoint/objectSampleCheckpoint.hpp"
 #include "jfr/leakprofiler/leakProfiler.hpp"
 #include "jfr/recorder/checkpoint/jfrCheckpointManager.hpp"
@@ -43,12 +44,14 @@
 #include "memory/metaspaceGCThresholdUpdater.hpp"
 #include "memory/referenceType.hpp"
 #include "memory/universe.hpp"
+#include "runtime/deoptimization.hpp"
 #include "runtime/mutexLocker.hpp"
 #include "runtime/osThread.hpp"
 #include "runtime/safepoint.hpp"
 #include "runtime/synchronizer.hpp"
 #include "runtime/thread.inline.hpp"
 #include "runtime/vm_operations.hpp"
+#include "services/nmtCommon.hpp"
 
 #ifdef COMPILER2
 #include "opto/compile.hpp"
@@ -326,6 +329,51 @@ void TypeSet::serialize(JfrCheckpointWriter& writer) {
 
 void ThreadStateConstant::serialize(JfrCheckpointWriter& writer) {
   JfrThreadState::serialize(writer);
+}
+
+void CompilerTypeConstant::serialize(JfrCheckpointWriter& writer) {
+  static const char* const names[] = { "interpreter", "c1", "c2", "shark" };
+  static const u4 nof_entries = sizeof(names) / sizeof(names[0]);
+  writer.write_count(nof_entries);
+  for (u4 i = 0; i < nof_entries; ++i) {
+    writer.write_key(i);
+    writer.write(names[i]);
+  }
+}
+
+void DeoptimizationReasonConstant::serialize(JfrCheckpointWriter& writer) {
+  writer.write_count((u4)(Deoptimization::Reason_LIMIT + 1)); // includes Reason_many (-1)
+  for (int i = -1; i < Deoptimization::Reason_LIMIT; ++i) {
+    writer.write_key((u8)i);
+    writer.write(Deoptimization::trap_reason_name(i));
+  }
+}
+
+void DeoptimizationActionConstant::serialize(JfrCheckpointWriter& writer) {
+  static const u4 nof_actions = Deoptimization::Action_LIMIT;
+  writer.write_count(nof_actions);
+  for (u4 i = 0; i < nof_actions; ++i) {
+    writer.write_key(i);
+    writer.write(Deoptimization::trap_action_name((int)i));
+  }
+}
+
+void BytecodeConstant::serialize(JfrCheckpointWriter& writer) {
+  static const u4 nof_entries = Bytecodes::number_of_codes;
+  writer.write_count(nof_entries);
+  for (u4 i = 0; i < nof_entries; ++i) {
+    writer.write_key(i);
+    writer.write(Bytecodes::name((Bytecodes::Code)i));
+  }
+}
+
+void NMTTypeConstant::serialize(JfrCheckpointWriter& writer) {
+  writer.write_count((u4)mt_number_of_types);
+  for (int i = 0; i < mt_number_of_types; ++i) {
+    writer.write_key((u4)i);
+    MEMFLAGS flag = NMTUtil::index_to_flag(i);
+    writer.write(NMTUtil::flag_to_name(flag));
+  }
 }
 
 void JfrThreadConstant::serialize(JfrCheckpointWriter& writer) {

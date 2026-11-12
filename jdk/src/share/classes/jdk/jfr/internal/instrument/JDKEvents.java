@@ -31,6 +31,7 @@ import java.util.List;
 import jdk.jfr.Event;
 import jdk.jfr.events.ActiveRecordingEvent;
 import jdk.jfr.events.ActiveSettingEvent;
+import jdk.jfr.events.DirectBufferStatisticsEvent;
 import jdk.jfr.events.ErrorThrownEvent;
 import jdk.jfr.events.ExceptionStatisticsEvent;
 import jdk.jfr.events.ExceptionThrownEvent;
@@ -45,6 +46,9 @@ import jdk.jfr.internal.LogTag;
 import jdk.jfr.internal.Logger;
 import jdk.jfr.internal.RequestEngine;
 import jdk.jfr.internal.SecuritySupport;
+import sun.misc.JavaNioAccess;
+import sun.misc.SharedSecrets;
+import sun.misc.VM;
 
 public final class JDKEvents {
 
@@ -56,6 +60,7 @@ public final class JDKEvents {
         SocketWriteEvent.class,
         ExceptionThrownEvent.class,
         ExceptionStatisticsEvent.class,
+        DirectBufferStatisticsEvent.class,
         ErrorThrownEvent.class,
         ActiveSettingEvent.class,
         ActiveRecordingEvent.class
@@ -75,6 +80,7 @@ public final class JDKEvents {
     private static final Class<?>[] targetClasses = new Class<?>[instrumentationClasses.length];
     private static final JVM jvm = JVM.getJVM();
     private static final Runnable emitExceptionStatistics = JDKEvents::emitExceptionStatistics;
+    private static final Runnable emitDirectBufferStatistics = JDKEvents::emitDirectBufferStatistics;
     private static boolean initializationTriggered;
 
     @SuppressWarnings("unchecked")
@@ -86,6 +92,7 @@ public final class JDKEvents {
                 }
                 initializationTriggered = true;
                 RequestEngine.addTrustedJDKHook(ExceptionStatisticsEvent.class, emitExceptionStatistics);
+                RequestEngine.addTrustedJDKHook(DirectBufferStatisticsEvent.class, emitDirectBufferStatistics);
             }
         } catch (Exception e) {
             Logger.log(LogTag.JFR_SYSTEM, LogLevel.WARN, "Could not initialize JDK events. " + e.getMessage());
@@ -116,6 +123,23 @@ public final class JDKEvents {
         t.commit();
     }
 
+    private static void emitDirectBufferStatistics() {
+        JavaNioAccess nioAccess = SharedSecrets.getJavaNioAccess();
+        if (nioAccess == null) {
+            return;
+        }
+        JavaNioAccess.BufferPool bufferPool = nioAccess.getDirectBufferPool();
+        if (bufferPool == null) {
+            return;
+        }
+        DirectBufferStatisticsEvent e = new DirectBufferStatisticsEvent();
+        e.count = bufferPool.getCount();
+        e.totalCapacity = bufferPool.getTotalCapacity();
+        e.memoryUsed = bufferPool.getMemoryUsed();
+        e.maxCapacity = VM.maxDirectMemory();
+        e.commit();
+    }
+
     @SuppressWarnings("deprecation")
     public static byte[] retransformCallback(Class<?> klass, byte[] oldBytes) throws Throwable {
         if (java.lang.Throwable.class == klass) {
@@ -139,6 +163,7 @@ public final class JDKEvents {
     }
 
     public static void remove() {
-        RequestEngine.removeHook(JDKEvents::emitExceptionStatistics);
+        RequestEngine.removeHook(emitExceptionStatistics);
+        RequestEngine.removeHook(emitDirectBufferStatistics);
     }
 }

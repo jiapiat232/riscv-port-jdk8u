@@ -30,6 +30,15 @@ if [ -f "${REPO_ROOT}/build/${CONF_NAME}/hotspot/linux_riscv64_compiler2/${HOTSP
           "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/riscv64/server/libjvm.so"
   fi
 fi
+if [ -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/jfr.jar" ] && [ -d "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib" ]; then
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/images/lib/jfr.jar" \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/jfr.jar"
+fi
+if [ -d "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/jfr" ] && [ -d "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib" ]; then
+  mkdir -p "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/jfr"
+  cp -f "${REPO_ROOT}/build/${CONF_NAME}/jdk/lib/jfr/"*.jfc \
+        "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/jre/lib/jfr/"
+fi
 
 if [ -f "${REPO_ROOT}/build/${CONF_NAME}/images/j2sdk-image/bin/java.bin" ]; then
   JAVA_PATH_IN_CONTAINER="/workspace/build/${CONF_NAME}/images/j2sdk-image/bin/java.bin"
