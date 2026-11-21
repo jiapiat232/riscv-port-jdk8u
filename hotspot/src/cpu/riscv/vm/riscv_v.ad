@@ -40,7 +40,7 @@ instruct loadV8(vecD dst, memory mem)
       __ addi(t0, base, disp);
       base = t0;
     }
-    __ vsetivli(t1, 8, Assembler::e8, Assembler::m1);
+    __ vsetivli(zr, 8, Assembler::e8, Assembler::m1);
     __ vle8_v(as_VectorRegister($dst$$reg), base);
   %}
   ins_pipe(pipe_class_memory);
@@ -59,7 +59,7 @@ instruct loadV16(vecX dst, memory mem)
       __ addi(t0, base, disp);
       base = t0;
     }
-    __ vsetivli(t1, 16, Assembler::e8, Assembler::m1);
+    __ vsetivli(zr, 16, Assembler::e8, Assembler::m1);
     __ vle8_v(as_VectorRegister($dst$$reg), base);
   %}
   ins_pipe(pipe_class_memory);
@@ -78,7 +78,7 @@ instruct storeV8(memory mem, vecD src)
       __ addi(t0, base, disp);
       base = t0;
     }
-    __ vsetivli(t1, 8, Assembler::e8, Assembler::m1);
+    __ vsetivli(zr, 8, Assembler::e8, Assembler::m1);
     __ vse8_v(as_VectorRegister($src$$reg), base);
   %}
   ins_pipe(pipe_class_memory);
@@ -97,7 +97,7 @@ instruct storeV16(memory mem, vecX src)
       __ addi(t0, base, disp);
       base = t0;
     }
-    __ vsetivli(t1, 16, Assembler::e8, Assembler::m1);
+    __ vsetivli(zr, 16, Assembler::e8, Assembler::m1);
     __ vse8_v(as_VectorRegister($src$$reg), base);
   %}
   ins_pipe(pipe_class_memory);
@@ -1869,7 +1869,7 @@ instruct vstring_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R
                          iRegI_R10 result, iRegP_R28 tmp1, iRegL_R29 tmp2,
                          vecX_v2 v2, vecX_v3 v3, vecX_v4 v4, vecX_v5 v5, rFlagsReg cr)
 %{
-  predicate(UseRVV);
+  predicate(UseRVV && MaxVectorSize >= 16);
   match(Set result (StrComp (Binary str1 cnt1) (Binary str2 cnt2)));
   effect(TEMP tmp1, TEMP tmp2, USE_KILL str1, USE_KILL str2, USE_KILL cnt1, USE_KILL cnt2,
          TEMP v2, TEMP v3, TEMP v4, TEMP v5, KILL cr);
@@ -1890,7 +1890,7 @@ instruct vstring_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R
 instruct vstring_equals(iRegP_R11 str1, iRegP_R13 str2, iRegI_R14 cnt,
                         iRegI_R10 result, vecX_v2 v2, vecX_v3 v3, vecX_v4 v4, vecX_v5 v5, rFlagsReg cr)
 %{
-  predicate(UseRVV);
+  predicate(UseRVV && MaxVectorSize >= 16);
   match(Set result (StrEquals (Binary str1 str2) cnt));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt, TEMP v2, TEMP v3, TEMP v4, TEMP v5, KILL cr);
 
@@ -1908,7 +1908,7 @@ instruct vstring_equals(iRegP_R11 str1, iRegP_R13 str2, iRegI_R14 cnt,
 instruct varray_equals(iRegP_R11 ary1, iRegP_R12 ary2, iRegI_R10 result,
                        iRegP_R28 tmp1, vecX_v2 v2, vecX_v3 v3, vecX_v4 v4, vecX_v5 v5, rFlagsReg cr)
 %{
-  predicate(UseRVV);
+  predicate(UseRVV && MaxVectorSize >= 16);
   match(Set result (AryEq ary1 ary2));
   effect(USE_KILL ary1, USE_KILL ary2, TEMP tmp1, TEMP v2, TEMP v3, TEMP v4, TEMP v5, KILL cr);
 
@@ -1928,7 +1928,7 @@ instruct vstring_indexof_con1(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2,
                               iRegINoSp tmp1, iRegINoSp tmp2, iRegINoSp tmp3,
                               vecX_v4 v4, vecX_v5 v5, vecX_v6 v6, vecX_v7 v7, rFlagsReg cr)
 %{
-  predicate(UseRVV);
+  predicate(UseRVV && MaxVectorSize >= 16);
   match(Set result (StrIndexOf (Binary str1 cnt1) (Binary str2 int_cnt2)));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt1, TEMP result,
          TEMP tmp1, TEMP tmp2, TEMP tmp3,
@@ -1951,7 +1951,7 @@ instruct vencode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
                            iRegI_R10 result, iRegL_R28 tmp1,
                            vecX_v1 v1, vecX_v2 v2, vecX_v3 v3, rFlagsReg cr)
 %{
-  predicate(UseRVV);
+  predicate(UseRVV && MaxVectorSize >= 16);
   match(Set result (EncodeISOArray src (Binary dst len)));
   effect(TEMP tmp1, USE_KILL src, USE_KILL dst, USE_KILL len,
          TEMP v1, TEMP v2, TEMP v3, KILL cr);
@@ -1971,7 +1971,7 @@ instruct vencode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
 instruct vclearArray_reg_reg(iRegL_R29 cnt, iRegP_R28 base, Universe dummy,
                              vecX_v4 v4, vecX_v5 v5, vecX_v6 v6, vecX_v7 v7)
 %{
-  predicate(UseRVV);
+  predicate(UseRVV && MaxVectorSize >= 16);
   match(Set dummy (ClearArray cnt base));
   effect(USE_KILL cnt, USE_KILL base, TEMP v4, TEMP v5, TEMP v6, TEMP v7);
 

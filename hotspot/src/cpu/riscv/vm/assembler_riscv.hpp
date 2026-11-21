@@ -237,13 +237,49 @@ class Assembler : public AbstractAssembler {
     JALR      = 0x67,
     JAL       = 0x6f,
     SYSTEM    = 0x73,
+    MADD      = 0x43,
+    MSUB      = 0x47,
+    NMSUB     = 0x4b,
+    NMADD     = 0x4f,
     OP_FP     = 0x53
   };
 
   enum operand_size { int8, int16, int32, uint32, int64 };
   enum Aqrl { relaxed = 0b00, rl = 0b01, aq = 0b10, aqrl = 0b11 };
+  enum RoundingMode { rne = 0b000, rtz = 0b001, rdn = 0b010, rup = 0b011, rmm = 0b100, dyn = 0b111 };
 
-  Assembler(CodeBuffer* code) : AbstractAssembler(code) {}
+ private:
+  int _compressible_region_depth;
+  int _no_compressible_region_depth;
+
+  bool is_relocated_at_pc() const {
+    return code_section()->has_locs() &&
+           code_section()->locs_count() > 0 &&
+           code_section()->locs_point() == pc();
+  }
+
+ public:
+  Assembler(CodeBuffer* code)
+    : AbstractAssembler(code),
+      _compressible_region_depth(0),
+      _no_compressible_region_depth(0) {}
+
+  bool in_compressible_region() const {
+    return UseRVC && _compressible_region_depth > 0 && _no_compressible_region_depth == 0;
+  }
+
+  bool can_compress() const {
+    return in_compressible_region() && !is_relocated_at_pc();
+  }
+
+  // Emit 16-bit compressed instruction
+  void emit_int16(int16_t x) {
+    AbstractAssembler::emit_int16(x);
+  }
+
+  void emit_c(uint16_t insn) {
+    emit_int16((int16_t)insn);
+  }
 
   // Emit 32-bit instruction
   void emit_int32(int32_t x) {
@@ -354,19 +390,462 @@ class Assembler : public AbstractAssembler {
            (opcode & 0x7f);
   }
 
+  static inline int32_t encode_r4_fp(FloatRegister rs3, int fmt, FloatRegister rs2, FloatRegister rs1, int rm, FloatRegister rd, int opcode) {
+    return ((rs3->encoding() & 0x1f) << 27) |
+           ((fmt & 0x3) << 25) |
+           ((rs2->encoding() & 0x1f) << 20) |
+           ((rs1->encoding() & 0x1f) << 15) |
+           ((rm & 0x7) << 12) |
+           ((rd->encoding() & 0x1f) << 7) |
+           (opcode & 0x7f);
+  }
+
+  // -------------------------------------------------------------
+  // RV64C Standard Extension (16-bit Compressed Instructions)
+  // -------------------------------------------------------------
+  void c_addi4spn(Register rd, int32_t imm) {
+    assert(rd->is_compressed_valid(), "invalid compressed register");
+    assert(0 < imm && imm < 1024 && (imm & 3) == 0, "invalid c.addi4spn immediate");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b000 << 13) |
+                    (((u >> 4) & 0x3) << 11) |
+                    (((u >> 6) & 0xf) << 7) |
+                    (((u >> 2) & 0x1) << 6) |
+                    (((u >> 3) & 0x1) << 5) |
+                    ((rd->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_fld(FloatRegister rd, Register rs1, int32_t offset) {
+    assert(rd->is_compressed_valid() && rs1->is_compressed_valid(), "invalid compressed register");
+    assert(0 <= offset && offset < 256 && (offset & 7) == 0, "invalid c.fld offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b001 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 6) & 0x3) << 5) |
+                    ((rd->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_lw(Register rd, Register rs1, int32_t offset) {
+    assert(rd->is_compressed_valid() && rs1->is_compressed_valid(), "invalid compressed register");
+    assert(0 <= offset && offset < 128 && (offset & 3) == 0, "invalid c.lw offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b010 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 2) & 0x1) << 6) |
+                    (((u >> 6) & 0x1) << 5) |
+                    ((rd->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_ld(Register rd, Register rs1, int32_t offset) {
+    assert(rd->is_compressed_valid() && rs1->is_compressed_valid(), "invalid compressed register");
+    assert(0 <= offset && offset < 256 && (offset & 7) == 0, "invalid c.ld offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b011 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 6) & 0x3) << 5) |
+                    ((rd->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_fsd(FloatRegister rs2, Register rs1, int32_t offset) {
+    assert(rs2->is_compressed_valid() && rs1->is_compressed_valid(), "invalid compressed register");
+    assert(0 <= offset && offset < 256 && (offset & 7) == 0, "invalid c.fsd offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b101 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 6) & 0x3) << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_sw(Register rs2, Register rs1, int32_t offset) {
+    assert(rs2->is_compressed_valid() && rs1->is_compressed_valid(), "invalid compressed register");
+    assert(0 <= offset && offset < 128 && (offset & 3) == 0, "invalid c.sw offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b110 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 2) & 0x1) << 6) |
+                    (((u >> 6) & 0x1) << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_sd(Register rs2, Register rs1, int32_t offset) {
+    assert(rs2->is_compressed_valid() && rs1->is_compressed_valid(), "invalid compressed register");
+    assert(0 <= offset && offset < 256 && (offset & 7) == 0, "invalid c.sd offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b111 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 6) & 0x3) << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b00;
+    emit_c(insn);
+  }
+
+  void c_nop() {
+    emit_c(0x0001);
+  }
+
+  void c_addi(Register rd, int32_t imm) {
+    assert(rd != zr && imm != 0 && is_simm(imm, 6), "invalid c.addi operands");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b000 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    ((u & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_addiw(Register rd, int32_t imm) {
+    assert(rd != zr && is_simm(imm, 6), "invalid c.addiw operands");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b001 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    ((u & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_li(Register rd, int32_t imm) {
+    assert(rd != zr && is_simm(imm, 6), "invalid c.li operands");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b010 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    ((u & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_addi16sp(int32_t imm) {
+    assert(imm != 0 && is_imm_in_range(imm, 6, 4), "invalid c.addi16sp immediate");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b011 << 13) |
+                    (((u >> 9) & 0x1) << 12) |
+                    ((sp->encoding() & 0x1f) << 7) |
+                    (((u >> 4) & 0x1) << 6) |
+                    (((u >> 6) & 0x1) << 5) |
+                    (((u >> 7) & 0x3) << 3) |
+                    (((u >> 5) & 0x1) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_lui(Register rd, int32_t imm) {
+    assert(rd != zr && rd != sp && imm != 0 && is_imm_in_range(imm, 6, 12), "invalid c.lui operands");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b011 << 13) |
+                    (((u >> 17) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    (((u >> 12) & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_srli(Register rd, uint32_t shamt) {
+    assert(rd->is_compressed_valid() && shamt != 0 && shamt < 64, "invalid c.srli operands");
+    uint16_t insn = (0b100 << 13) |
+                    (((shamt >> 5) & 0x1) << 12) |
+                    (0b00 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    ((shamt & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_srai(Register rd, uint32_t shamt) {
+    assert(rd->is_compressed_valid() && shamt != 0 && shamt < 64, "invalid c.srai operands");
+    uint16_t insn = (0b100 << 13) |
+                    (((shamt >> 5) & 0x1) << 12) |
+                    (0b01 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    ((shamt & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_andi(Register rd, int32_t imm) {
+    assert(rd->is_compressed_valid() && is_simm(imm, 6), "invalid c.andi operands");
+    uint32_t u = (uint32_t)imm;
+    uint16_t insn = (0b100 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    (0b10 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    ((u & 0x1f) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_sub(Register rd, Register rs2) {
+    assert(rd->is_compressed_valid() && rs2->is_compressed_valid(), "invalid compressed register");
+    uint16_t insn = (0b100011 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    (0b00 << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_xor(Register rd, Register rs2) {
+    assert(rd->is_compressed_valid() && rs2->is_compressed_valid(), "invalid compressed register");
+    uint16_t insn = (0b100011 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    (0b01 << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_or(Register rd, Register rs2) {
+    assert(rd->is_compressed_valid() && rs2->is_compressed_valid(), "invalid compressed register");
+    uint16_t insn = (0b100011 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    (0b10 << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_and(Register rd, Register rs2) {
+    assert(rd->is_compressed_valid() && rs2->is_compressed_valid(), "invalid compressed register");
+    uint16_t insn = (0b100011 << 10) |
+                    ((rd->compressed_encoding() & 0x7) << 7) |
+                    (0b11 << 5) |
+                    ((rs2->compressed_encoding() & 0x7) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_j(int32_t offset) {
+    assert(is_imm_in_range(offset, 11, 1), "invalid c.j offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b101 << 13) |
+                    (((u >> 11) & 0x1) << 12) |
+                    (((u >> 4) & 0x1) << 11) |
+                    (((u >> 8) & 0x3) << 9) |
+                    (((u >> 10) & 0x1) << 8) |
+                    (((u >> 6) & 0x1) << 7) |
+                    (((u >> 7) & 0x1) << 6) |
+                    (((u >> 1) & 0x7) << 3) |
+                    (((u >> 5) & 0x1) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_beqz(Register rs1, int32_t offset) {
+    assert(rs1->is_compressed_valid() && is_imm_in_range(offset, 8, 1), "invalid c.beqz operands");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b110 << 13) |
+                    (((u >> 8) & 0x1) << 12) |
+                    (((u >> 3) & 0x3) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 6) & 0x3) << 5) |
+                    (((u >> 1) & 0x3) << 3) |
+                    (((u >> 5) & 0x1) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_bnez(Register rs1, int32_t offset) {
+    assert(rs1->is_compressed_valid() && is_imm_in_range(offset, 8, 1), "invalid c.bnez operands");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b111 << 13) |
+                    (((u >> 8) & 0x1) << 12) |
+                    (((u >> 3) & 0x3) << 10) |
+                    ((rs1->compressed_encoding() & 0x7) << 7) |
+                    (((u >> 6) & 0x3) << 5) |
+                    (((u >> 1) & 0x3) << 3) |
+                    (((u >> 5) & 0x1) << 2) |
+                    0b01;
+    emit_c(insn);
+  }
+
+  void c_slli(Register rd, uint32_t shamt) {
+    assert(rd != zr && shamt != 0 && shamt < 64, "invalid c.slli operands");
+    uint16_t insn = (0b000 << 13) |
+                    (((shamt >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    ((shamt & 0x1f) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_fldsp(FloatRegister rd, int32_t offset) {
+    assert(0 <= offset && offset < 512 && (offset & 7) == 0, "invalid c.fldsp offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b001 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    (((u >> 3) & 0x3) << 5) |
+                    (((u >> 6) & 0x7) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_lwsp(Register rd, int32_t offset) {
+    assert(rd != zr && 0 <= offset && offset < 256 && (offset & 3) == 0, "invalid c.lwsp operands");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b010 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    (((u >> 2) & 0x7) << 4) |
+                    (((u >> 6) & 0x3) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_ldsp(Register rd, int32_t offset) {
+    assert(rd != zr && 0 <= offset && offset < 512 && (offset & 7) == 0, "invalid c.ldsp operands");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b011 << 13) |
+                    (((u >> 5) & 0x1) << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    (((u >> 3) & 0x3) << 5) |
+                    (((u >> 6) & 0x7) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_jr(Register rs1) {
+    assert(rs1 != zr, "invalid c.jr register");
+    uint16_t insn = (0b1000 << 12) | ((rs1->encoding() & 0x1f) << 7) | 0b10;
+    emit_c(insn);
+  }
+
+  void c_mv(Register rd, Register rs2) {
+    assert(rd != zr && rs2 != zr, "invalid c.mv registers");
+    uint16_t insn = (0b1000 << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    ((rs2->encoding() & 0x1f) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_ebreak() {
+    emit_c(0x9002);
+  }
+
+  void c_jalr(Register rs1) {
+    assert(rs1 != zr, "invalid c.jalr register");
+    uint16_t insn = (0b1001 << 12) | ((rs1->encoding() & 0x1f) << 7) | 0b10;
+    emit_c(insn);
+  }
+
+  void c_add(Register rd, Register rs2) {
+    assert(rd != zr && rs2 != zr, "invalid c.add registers");
+    uint16_t insn = (0b1001 << 12) |
+                    ((rd->encoding() & 0x1f) << 7) |
+                    ((rs2->encoding() & 0x1f) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_fsdsp(FloatRegister rs2, int32_t offset) {
+    assert(0 <= offset && offset < 512 && (offset & 7) == 0, "invalid c.fsdsp offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b101 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    (((u >> 6) & 0x7) << 7) |
+                    ((rs2->encoding() & 0x1f) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_swsp(Register rs2, int32_t offset) {
+    assert(0 <= offset && offset < 256 && (offset & 3) == 0, "invalid c.swsp offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b110 << 13) |
+                    (((u >> 2) & 0xf) << 9) |
+                    (((u >> 6) & 0x3) << 7) |
+                    ((rs2->encoding() & 0x1f) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
+  void c_sdsp(Register rs2, int32_t offset) {
+    assert(0 <= offset && offset < 512 && (offset & 7) == 0, "invalid c.sdsp offset");
+    uint32_t u = (uint32_t)offset;
+    uint16_t insn = (0b111 << 13) |
+                    (((u >> 3) & 0x7) << 10) |
+                    (((u >> 6) & 0x7) << 7) |
+                    ((rs2->encoding() & 0x1f) << 2) |
+                    0b10;
+    emit_c(insn);
+  }
+
   // -------------------------------------------------------------
   // RV64I Integer Computational Instructions (R-Type)
   // -------------------------------------------------------------
-  void add(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0000000, rs2, rs1, 0b000, rd, OP)); }
-  void sub(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0100000, rs2, rs1, 0b000, rd, OP)); }
+  void add(Register rd, Register rs1, Register rs2) {
+    if (can_compress()) {
+      if ((rd == rs1 || rd == rs2) && rd != zr && rs1 != zr && rs2 != zr) {
+        c_add(rd, (rd == rs1) ? rs2 : rs1);
+        return;
+      }
+      if (rs1 == zr && rd != zr && rs2 != zr) {
+        c_mv(rd, rs2);
+        return;
+      }
+      if (rs2 == zr && rd != zr && rs1 != zr) {
+        c_mv(rd, rs1);
+        return;
+      }
+    }
+    emit_int32(encode_r(0b0000000, rs2, rs1, 0b000, rd, OP));
+  }
+  void sub(Register rd, Register rs1, Register rs2) {
+    if (can_compress() && rd == rs1 && rd->is_compressed_valid() && rs2->is_compressed_valid()) {
+      c_sub(rd, rs2);
+      return;
+    }
+    emit_int32(encode_r(0b0100000, rs2, rs1, 0b000, rd, OP));
+  }
   void sll(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0000000, rs2, rs1, 0b001, rd, OP)); }
   void slt(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0000000, rs2, rs1, 0b010, rd, OP)); }
   void sltu(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0000000, rs2, rs1, 0b011, rd, OP)); }
-  void xorr(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0000000, rs2, rs1, 0b100, rd, OP)); }
+  void xorr(Register rd, Register rs1, Register rs2) {
+    if (can_compress() && (rd == rs1 || rd == rs2) &&
+        rd->is_compressed_valid() && rs1->is_compressed_valid() && rs2->is_compressed_valid()) {
+      c_xor(rd, (rd == rs1) ? rs2 : rs1);
+      return;
+    }
+    emit_int32(encode_r(0b0000000, rs2, rs1, 0b100, rd, OP));
+  }
   void srl(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0000000, rs2, rs1, 0b101, rd, OP)); }
   void sra(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0100000, rs2, rs1, 0b101, rd, OP)); }
-  void orr(Register rd, Register rs1, Register rs2)  { emit_int32(encode_r(0b0000000, rs2, rs1, 0b110, rd, OP)); }
-  void andr(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0000000, rs2, rs1, 0b111, rd, OP)); }
+  void orr(Register rd, Register rs1, Register rs2) {
+    if (can_compress() && (rd == rs1 || rd == rs2) &&
+        rd->is_compressed_valid() && rs1->is_compressed_valid() && rs2->is_compressed_valid()) {
+      c_or(rd, (rd == rs1) ? rs2 : rs1);
+      return;
+    }
+    emit_int32(encode_r(0b0000000, rs2, rs1, 0b110, rd, OP));
+  }
+  void andr(Register rd, Register rs1, Register rs2) {
+    if (can_compress() && (rd == rs1 || rd == rs2) &&
+        rd->is_compressed_valid() && rs1->is_compressed_valid() && rs2->is_compressed_valid()) {
+      c_and(rd, (rd == rs1) ? rs2 : rs1);
+      return;
+    }
+    emit_int32(encode_r(0b0000000, rs2, rs1, 0b111, rd, OP));
+  }
 
   // 32-bit Word variants in RV64
   void addw(Register rd, Register rs1, Register rs2) { emit_int32(encode_r(0b0000000, rs2, rs1, 0b000, rd, OP_32)); }
@@ -378,28 +857,80 @@ class Assembler : public AbstractAssembler {
   // -------------------------------------------------------------
   // RV64I Integer Computational Instructions (I-Type)
   // -------------------------------------------------------------
-  void addi(Register rd, Register rs1, int32_t imm)  { emit_int32(encode_i(imm, rs1, 0b000, rd, OP_IMM)); }
+  void addi(Register rd, Register rs1, int32_t imm) {
+    if (can_compress()) {
+      if (rd == zr && rs1 == zr && imm == 0) {
+        c_nop();
+        return;
+      }
+      if (rd == sp && rs1 == sp && imm != 0 && is_imm_in_range(imm, 6, 4)) {
+        c_addi16sp(imm);
+        return;
+      }
+      if (rs1 == sp && rd->is_compressed_valid() && imm > 0 && imm < 1024 && (imm & 3) == 0) {
+        c_addi4spn(rd, imm);
+        return;
+      }
+      if (rs1 == zr && rd != zr && is_simm(imm, 6)) {
+        c_li(rd, imm);
+        return;
+      }
+      if (imm == 0 && rd != zr && rs1 != zr) {
+        c_mv(rd, rs1);
+        return;
+      }
+      if (rd == rs1 && rd != zr && imm != 0 && is_simm(imm, 6)) {
+        c_addi(rd, imm);
+        return;
+      }
+    }
+    emit_int32(encode_i(imm, rs1, 0b000, rd, OP_IMM));
+  }
   void slti(Register rd, Register rs1, int32_t imm)  { emit_int32(encode_i(imm, rs1, 0b010, rd, OP_IMM)); }
   void sltiu(Register rd, Register rs1, int32_t imm) { emit_int32(encode_i(imm, rs1, 0b011, rd, OP_IMM)); }
   void xori(Register rd, Register rs1, int32_t imm)  { emit_int32(encode_i(imm, rs1, 0b100, rd, OP_IMM)); }
   void ori(Register rd, Register rs1, int32_t imm)   { emit_int32(encode_i(imm, rs1, 0b110, rd, OP_IMM)); }
-  void andi(Register rd, Register rs1, int32_t imm)  { emit_int32(encode_i(imm, rs1, 0b111, rd, OP_IMM)); }
+  void andi(Register rd, Register rs1, int32_t imm) {
+    if (can_compress() && rd == rs1 && rd->is_compressed_valid() && is_simm(imm, 6)) {
+      c_andi(rd, imm);
+      return;
+    }
+    emit_int32(encode_i(imm, rs1, 0b111, rd, OP_IMM));
+  }
 
   void slli(Register rd, Register rs1, uint32_t shamt) {
     assert((shamt & ~0x3f) == 0, "shift amount out of range for 64-bit slli");
+    if (can_compress() && rd == rs1 && rd != zr && shamt != 0 && shamt < 64) {
+      c_slli(rd, shamt);
+      return;
+    }
     emit_int32(((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
   }
   void srli(Register rd, Register rs1, uint32_t shamt) {
     assert((shamt & ~0x3f) == 0, "shift amount out of range for 64-bit srli");
+    if (can_compress() && rd == rs1 && rd->is_compressed_valid() && shamt != 0 && shamt < 64) {
+      c_srli(rd, shamt);
+      return;
+    }
     emit_int32(((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b101 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
   }
   void srai(Register rd, Register rs1, uint32_t shamt) {
     assert((shamt & ~0x3f) == 0, "shift amount out of range for 64-bit srai");
+    if (can_compress() && rd == rs1 && rd->is_compressed_valid() && shamt != 0 && shamt < 64) {
+      c_srai(rd, shamt);
+      return;
+    }
     emit_int32((0b010000 << 26) | ((shamt & 0x3f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b101 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM);
   }
 
   // 32-bit Word variants (I-Type)
-  void addiw(Register rd, Register rs1, int32_t imm) { emit_int32(encode_i(imm, rs1, 0b000, rd, OP_IMM_32)); }
+  void addiw(Register rd, Register rs1, int32_t imm) {
+    if (can_compress() && rd == rs1 && rd != zr && is_simm(imm, 6)) {
+      c_addiw(rd, imm);
+      return;
+    }
+    emit_int32(encode_i(imm, rs1, 0b000, rd, OP_IMM_32));
+  }
   void slliw(Register rd, Register rs1, uint32_t shamt) {
     assert((shamt & ~0x1f) == 0, "shift amount out of range for slliw");
     emit_int32(((shamt & 0x1f) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | OP_IMM_32);
@@ -418,31 +949,132 @@ class Assembler : public AbstractAssembler {
   // -------------------------------------------------------------
   void lb(Register rd, Register rs1, int32_t offset = 0)  { emit_int32(encode_i(offset, rs1, 0b000, rd, LOAD)); }
   void lh(Register rd, Register rs1, int32_t offset = 0)  { emit_int32(encode_i(offset, rs1, 0b001, rd, LOAD)); }
-  void lw(Register rd, Register rs1, int32_t offset = 0)  { emit_int32(encode_i(offset, rs1, 0b010, rd, LOAD)); }
-  void ld(Register rd, Register rs1, int32_t offset = 0)  { emit_int32(encode_i(offset, rs1, 0b011, rd, LOAD)); }
+  void lw(Register rd, Register rs1, int32_t offset = 0) {
+    if (can_compress()) {
+      if (rs1 == sp && rd != zr && 0 <= offset && offset < 256 && (offset & 3) == 0) {
+        c_lwsp(rd, offset);
+        return;
+      }
+      if (rd->is_compressed_valid() && rs1->is_compressed_valid() &&
+          0 <= offset && offset < 128 && (offset & 3) == 0) {
+        c_lw(rd, rs1, offset);
+        return;
+      }
+    }
+    emit_int32(encode_i(offset, rs1, 0b010, rd, LOAD));
+  }
+  void ld(Register rd, Register rs1, int32_t offset = 0) {
+    if (can_compress()) {
+      if (rs1 == sp && rd != zr && 0 <= offset && offset < 512 && (offset & 7) == 0) {
+        c_ldsp(rd, offset);
+        return;
+      }
+      if (rd->is_compressed_valid() && rs1->is_compressed_valid() &&
+          0 <= offset && offset < 256 && (offset & 7) == 0) {
+        c_ld(rd, rs1, offset);
+        return;
+      }
+    }
+    emit_int32(encode_i(offset, rs1, 0b011, rd, LOAD));
+  }
   void lbu(Register rd, Register rs1, int32_t offset = 0) { emit_int32(encode_i(offset, rs1, 0b100, rd, LOAD)); }
   void lhu(Register rd, Register rs1, int32_t offset = 0) { emit_int32(encode_i(offset, rs1, 0b101, rd, LOAD)); }
   void lwu(Register rd, Register rs1, int32_t offset = 0) { emit_int32(encode_i(offset, rs1, 0b110, rd, LOAD)); }
 
   void sb(Register rs2, Register rs1, int32_t offset = 0) { emit_int32(encode_s(offset, rs2, rs1, 0b000, STORE)); }
   void sh(Register rs2, Register rs1, int32_t offset = 0) { emit_int32(encode_s(offset, rs2, rs1, 0b001, STORE)); }
-  void sw(Register rs2, Register rs1, int32_t offset = 0) { emit_int32(encode_s(offset, rs2, rs1, 0b010, STORE)); }
-  void sd(Register rs2, Register rs1, int32_t offset = 0) { emit_int32(encode_s(offset, rs2, rs1, 0b011, STORE)); }
+  void sw(Register rs2, Register rs1, int32_t offset = 0) {
+    if (can_compress()) {
+      if (rs1 == sp && 0 <= offset && offset < 256 && (offset & 3) == 0) {
+        c_swsp(rs2, offset);
+        return;
+      }
+      if (rs2->is_compressed_valid() && rs1->is_compressed_valid() &&
+          0 <= offset && offset < 128 && (offset & 3) == 0) {
+        c_sw(rs2, rs1, offset);
+        return;
+      }
+    }
+    emit_int32(encode_s(offset, rs2, rs1, 0b010, STORE));
+  }
+  void sd(Register rs2, Register rs1, int32_t offset = 0) {
+    if (can_compress()) {
+      if (rs1 == sp && 0 <= offset && offset < 512 && (offset & 7) == 0) {
+        c_sdsp(rs2, offset);
+        return;
+      }
+      if (rs2->is_compressed_valid() && rs1->is_compressed_valid() &&
+          0 <= offset && offset < 256 && (offset & 7) == 0) {
+        c_sd(rs2, rs1, offset);
+        return;
+      }
+    }
+    emit_int32(encode_s(offset, rs2, rs1, 0b011, STORE));
+  }
 
   // -------------------------------------------------------------
   // RV64I Branches and Jumps
   // -------------------------------------------------------------
-  void beq(Register rs1, Register rs2, int32_t offset)  { emit_int32(encode_b(offset, rs2, rs1, 0b000, BRANCH)); }
-  void bne(Register rs1, Register rs2, int32_t offset)  { emit_int32(encode_b(offset, rs2, rs1, 0b001, BRANCH)); }
+  void beq(Register rs1, Register rs2, int32_t offset) {
+    if (can_compress() && is_imm_in_range(offset, 8, 1)) {
+      if (rs2 == zr && rs1->is_compressed_valid()) {
+        c_beqz(rs1, offset);
+        return;
+      }
+      if (rs1 == zr && rs2->is_compressed_valid()) {
+        c_beqz(rs2, offset);
+        return;
+      }
+    }
+    emit_int32(encode_b(offset, rs2, rs1, 0b000, BRANCH));
+  }
+  void bne(Register rs1, Register rs2, int32_t offset) {
+    if (can_compress() && is_imm_in_range(offset, 8, 1)) {
+      if (rs2 == zr && rs1->is_compressed_valid()) {
+        c_bnez(rs1, offset);
+        return;
+      }
+      if (rs1 == zr && rs2->is_compressed_valid()) {
+        c_bnez(rs2, offset);
+        return;
+      }
+    }
+    emit_int32(encode_b(offset, rs2, rs1, 0b001, BRANCH));
+  }
   void blt(Register rs1, Register rs2, int32_t offset)  { emit_int32(encode_b(offset, rs2, rs1, 0b100, BRANCH)); }
   void bge(Register rs1, Register rs2, int32_t offset)  { emit_int32(encode_b(offset, rs2, rs1, 0b101, BRANCH)); }
   void bltu(Register rs1, Register rs2, int32_t offset) { emit_int32(encode_b(offset, rs2, rs1, 0b110, BRANCH)); }
   void bgeu(Register rs1, Register rs2, int32_t offset) { emit_int32(encode_b(offset, rs2, rs1, 0b111, BRANCH)); }
 
-  void lui(Register rd, int32_t imm20)   { emit_int32(encode_u(imm20, rd, LUI)); }
+  void lui(Register rd, int32_t imm20) {
+    int64_t imm = (int32_t)((uint32_t)imm20 & 0xfffff000U);
+    if (can_compress() && rd != zr && rd != sp && imm != 0 && is_imm_in_range(imm, 6, 12)) {
+      c_lui(rd, (int32_t)imm);
+      return;
+    }
+    emit_int32(encode_u(imm20, rd, LUI));
+  }
   void auipc(Register rd, int32_t imm20) { emit_int32(encode_u(imm20, rd, AUIPC)); }
-  void jal(Register rd, int32_t offset)  { emit_int32(encode_j(offset, rd, JAL)); }
-  void jalr(Register rd, Register rs1, int32_t offset = 0) { emit_int32(encode_i(offset, rs1, 0b000, rd, JALR)); }
+  void jal(Register rd, int32_t offset) {
+    if (can_compress() && rd == zr && is_imm_in_range(offset, 11, 1)) {
+      c_j(offset);
+      return;
+    }
+    emit_int32(encode_j(offset, rd, JAL));
+  }
+  void jalr(Register rd, Register rs1, int32_t offset = 0) {
+    if (can_compress() && offset == 0 && rs1 != zr) {
+      if (rd == zr) {
+        c_jr(rs1);
+        return;
+      }
+      if (rd == ra) {
+        c_jalr(rs1);
+        return;
+      }
+    }
+    emit_int32(encode_i(offset, rs1, 0b000, rd, JALR));
+  }
 
   // -------------------------------------------------------------
   // RV64M Standard Extension (Multiply and Divide)
@@ -509,7 +1141,33 @@ class Assembler : public AbstractAssembler {
     emit_int32((0b001 << 12) | MISC_MEM);
   }
   void ecall()  { emit_int32((0b000 << 12) | SYSTEM); }
-  void ebreak() { emit_int32((1 << 20) | (0b000 << 12) | SYSTEM); }
+  void ebreak() {
+    if (can_compress()) {
+      c_ebreak();
+      return;
+    }
+    emit_int32((1 << 20) | (0b000 << 12) | SYSTEM);
+  }
+
+  // RV64 Zicboz (Cache-Block Zero) & Zicbop (Cache-Block Prefetch)
+  void cbo_zero(Register rs1) {
+    emit_int32(encode_i(0x004, rs1, 0b010, zr, MISC_MEM));
+  }
+
+  void prefetch_i(Register rs1, int32_t offset = 0) {
+    assert(is_imm_in_range(offset, 7, 5), "invalid offset for prefetch.i");
+    emit_int32(encode_i((offset & ~0x1f) | 0b00000, rs1, 0b110, zr, OP_IMM));
+  }
+
+  void prefetch_r(Register rs1, int32_t offset = 0) {
+    assert(is_imm_in_range(offset, 7, 5), "invalid offset for prefetch.r");
+    emit_int32(encode_i((offset & ~0x1f) | 0b00001, rs1, 0b110, zr, OP_IMM));
+  }
+
+  void prefetch_w(Register rs1, int32_t offset = 0) {
+    assert(is_imm_in_range(offset, 7, 5), "invalid offset for prefetch.w");
+    emit_int32(encode_i((offset & ~0x1f) | 0b00011, rs1, 0b110, zr, OP_IMM));
+  }
 
   void csrrw(Register rd, unsigned csr, Register rs1) {
     emit_int32(((csr & 0xfff) << 20) | ((rs1->encoding() & 0x1f) << 15) | (0b001 << 12) | ((rd->encoding() & 0x1f) << 7) | SYSTEM);
@@ -545,9 +1203,35 @@ class Assembler : public AbstractAssembler {
   // RV64F and RV64D Floating-Point Standard Extension
   // -------------------------------------------------------------
   void flw(FloatRegister rd, Register rs1, int32_t offset = 0)  { emit_int32(encode_i_fp(offset, rs1, 0b010, rd, LOAD_FP)); }
-  void fld(FloatRegister rd, Register rs1, int32_t offset = 0)  { emit_int32(encode_i_fp(offset, rs1, 0b011, rd, LOAD_FP)); }
+  void fld(FloatRegister rd, Register rs1, int32_t offset = 0) {
+    if (can_compress()) {
+      if (rs1 == sp && 0 <= offset && offset < 512 && (offset & 7) == 0) {
+        c_fldsp(rd, offset);
+        return;
+      }
+      if (rd->is_compressed_valid() && rs1->is_compressed_valid() &&
+          0 <= offset && offset < 256 && (offset & 7) == 0) {
+        c_fld(rd, rs1, offset);
+        return;
+      }
+    }
+    emit_int32(encode_i_fp(offset, rs1, 0b011, rd, LOAD_FP));
+  }
   void fsw(FloatRegister rs2, Register rs1, int32_t offset = 0) { emit_int32(encode_s_fp(offset, rs2, rs1, 0b010, STORE_FP)); }
-  void fsd(FloatRegister rs2, Register rs1, int32_t offset = 0) { emit_int32(encode_s_fp(offset, rs2, rs1, 0b011, STORE_FP)); }
+  void fsd(FloatRegister rs2, Register rs1, int32_t offset = 0) {
+    if (can_compress()) {
+      if (rs1 == sp && 0 <= offset && offset < 512 && (offset & 7) == 0) {
+        c_fsdsp(rs2, offset);
+        return;
+      }
+      if (rs2->is_compressed_valid() && rs1->is_compressed_valid() &&
+          0 <= offset && offset < 256 && (offset & 7) == 0) {
+        c_fsd(rs2, rs1, offset);
+        return;
+      }
+    }
+    emit_int32(encode_s_fp(offset, rs2, rs1, 0b011, STORE_FP));
+  }
 
   void fadd_s(FloatRegister rd, FloatRegister rs1, FloatRegister rs2) { emit_int32(encode_r_fp(0b0000000, rs2, rs1, 0b111, rd, OP_FP)); }
   void fsub_s(FloatRegister rd, FloatRegister rs1, FloatRegister rs2) { emit_int32(encode_r_fp(0b0000100, rs2, rs1, 0b111, rd, OP_FP)); }
@@ -558,6 +1242,16 @@ class Assembler : public AbstractAssembler {
   void fsub_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2) { emit_int32(encode_r_fp(0b0000101, rs2, rs1, 0b111, rd, OP_FP)); }
   void fmul_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2) { emit_int32(encode_r_fp(0b0001001, rs2, rs1, 0b111, rd, OP_FP)); }
   void fdiv_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2) { emit_int32(encode_r_fp(0b0001101, rs2, rs1, 0b111, rd, OP_FP)); }
+
+  void fmadd_s(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3)  { emit_int32(encode_r4_fp(rs3, 0b00, rs2, rs1, 0b111, rd, MADD)); }
+  void fmsub_s(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3)  { emit_int32(encode_r4_fp(rs3, 0b00, rs2, rs1, 0b111, rd, MSUB)); }
+  void fnmsub_s(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3) { emit_int32(encode_r4_fp(rs3, 0b00, rs2, rs1, 0b111, rd, NMSUB)); }
+  void fnmadd_s(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3) { emit_int32(encode_r4_fp(rs3, 0b00, rs2, rs1, 0b111, rd, NMADD)); }
+
+  void fmadd_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3)  { emit_int32(encode_r4_fp(rs3, 0b01, rs2, rs1, 0b111, rd, MADD)); }
+  void fmsub_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3)  { emit_int32(encode_r4_fp(rs3, 0b01, rs2, rs1, 0b111, rd, MSUB)); }
+  void fnmsub_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3) { emit_int32(encode_r4_fp(rs3, 0b01, rs2, rs1, 0b111, rd, NMSUB)); }
+  void fnmadd_d(FloatRegister rd, FloatRegister rs1, FloatRegister rs2, FloatRegister rs3) { emit_int32(encode_r4_fp(rs3, 0b01, rs2, rs1, 0b111, rd, NMADD)); }
 
   void fsqrt_s(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0101100, fnoreg, rs1, 0b111, rd, OP_FP)); }
   void fsqrt_d(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0101101, fnoreg, rs1, 0b111, rd, OP_FP)); }
@@ -588,8 +1282,8 @@ class Assembler : public AbstractAssembler {
   void fcvt_l_s(Register rd, FloatRegister rs1) { emit_int32(encode_r_fp_to_gpr(0b1100000, as_FloatRegister(2), rs1, 0b001, rd, OP_FP)); }
   void fcvt_d_w(FloatRegister rd, Register rs1) { emit_int32(encode_r_gpr_to_fp(0b1101001, noreg, rs1, 0b111, rd, OP_FP)); }
   void fcvt_d_l(FloatRegister rd, Register rs1) { emit_int32(encode_r_gpr_to_fp(0b1101001, as_Register(2), rs1, 0b111, rd, OP_FP)); }
-  void fcvt_w_d(Register rd, FloatRegister rs1) { emit_int32(encode_r_fp_to_gpr(0b1100001, fnoreg, rs1, 0b001, rd, OP_FP)); }
-  void fcvt_l_d(Register rd, FloatRegister rs1) { emit_int32(encode_r_fp_to_gpr(0b1100001, as_FloatRegister(2), rs1, 0b001, rd, OP_FP)); }
+  void fcvt_w_d(Register rd, FloatRegister rs1, RoundingMode rm = rtz) { emit_int32(encode_r_fp_to_gpr(0b1100001, fnoreg, rs1, rm, rd, OP_FP)); }
+  void fcvt_l_d(Register rd, FloatRegister rs1, RoundingMode rm = rtz) { emit_int32(encode_r_fp_to_gpr(0b1100001, as_FloatRegister(2), rs1, rm, rd, OP_FP)); }
   void fcvt_d_s(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0100001, fnoreg, rs1, 0b111, rd, OP_FP)); }
   void fcvt_s_d(FloatRegister rd, FloatRegister rs1) { emit_int32(encode_r_fp(0b0100000, as_FloatRegister(1), rs1, 0b111, rd, OP_FP)); }
 
@@ -1635,10 +2329,35 @@ class Assembler : public AbstractAssembler {
 
 #undef patch_VArith
 
-  class CompressibleRegion {
-  public:
-    CompressibleRegion(Assembler*) {}
+  class CompressibleRegion : public StackObj {
+   private:
+    Assembler* _assm;
+   public:
+    CompressibleRegion(Assembler* assm) : _assm(assm) {
+      assert(_assm != NULL, "must be non-null");
+      _assm->_compressible_region_depth++;
+    }
+    ~CompressibleRegion() {
+      assert(_assm->_compressible_region_depth > 0, "unbalanced CompressibleRegion");
+      _assm->_compressible_region_depth--;
+    }
   };
+  friend class CompressibleRegion;
+
+  class NoCompressibleRegion : public StackObj {
+   private:
+    Assembler* _assm;
+   public:
+    NoCompressibleRegion(Assembler* assm) : _assm(assm) {
+      assert(_assm != NULL, "must be non-null");
+      _assm->_no_compressible_region_depth++;
+    }
+    ~NoCompressibleRegion() {
+      assert(_assm->_no_compressible_region_depth > 0, "unbalanced NoCompressibleRegion");
+      _assm->_no_compressible_region_depth--;
+    }
+  };
+  friend class NoCompressibleRegion;
 };
 
 #endif // CPU_RISCV_VM_ASSEMBLER_RISCV_HPP

@@ -1,7 +1,7 @@
 # OpenJDK 8u RISC-V Port 全周期任务总看板（Master Task Board）
 
 > **看板说明**：  
-> 本看板收录从 Phase 0 到 Phase 6 全周期所有大阶段的细粒度冲刺任务卡片（Sprint Cards）、责任模块、源文件归属与验收 Checklist。  
+> 本看板收录从 Phase 0 到 Phase 11 全周期所有大阶段的细粒度冲刺任务卡片（Sprint Cards）、责任模块、源文件归属与验收 Checklist。  
 > 供人类开发者与 AI Coding Agent 查阅当前进展与后续各阶段的具体实施路径。
 
 ---
@@ -20,7 +20,8 @@
 | **Phase 7** | 上游（JDK 19 / Mainline）C2 优化与核心设施 Backport | **`[x] 100% 已完成 (Commit b2f36f20bf)`** | Zba/Zbb/Zbs/Zicond (`riscv_b.ad`)、RVWMO 屏障消除、C2 `opto/` 算子与 EA、UTF-16 `String`/`BigInteger`/`CRC32` 内联 | `release` (1,846/1,846) + `fastdebug` (439/439) 100% 通过 |
 | **Phase 8** | 全栈可观测性（JFR / SA Core Dump）+ QEMU 8.2.2 升级与 C2 Wave 2 深度优化 | **`[x] 100% 已完成`** | 在线诊断工具、JFR 全集、RISC-V 64 SA (`libsaproc.so` + `sa-jdi.jar`)、Trampoline 去重、`Zicond` 无分支、SHA-1/256/512、RVV 1.0 | 诊断 (35/35) + JFR (434/434) + SA Core (6/6) + QEMU 8.2.2 下 `hotspot/test` 全集 (820/820) + `jdk/test` 核心集 (59/59) 100% 通过 |
 | **Phase 9** | C2 现代编译器特性大满贯收官（RVV 1.0 `riscv_v.ad` + JDK 23/25 `MergeStores` + Vector Crypto） | **`[x] 100% 已完成 (Commit 51a66d6c83, 3de9df44fd)`** | `VectorRegister` (`v0..v31`)、[`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) SuperWord 向量化、JDK 23/25 `MergeStores`、RVV `AES`/`CBC`/`GHASH`、RVV+`Zvbc` `CRC32`、RVV `String`/`Array` 内联 | `fastdebug` & `release` 双构建零报错通过，`TestAESMain` + `TestMergeStores` + 9 项 SuperWord 向量化测试 + `Phase95Verify` 100% 全绿通过 |
-| **Phase 10** | 现代 C++17 基座升级 + C2 SLP `VTransform` 重构 + G1 JEP 475/522 + AppCDS | **`[~] 推进中（10.1 C++17 升级已完成）`** | 10.1 `-std=gnu++17 -fno-sized-deallocation` 升级（已完成）；10.2 C2 SuperWord `VLoop`/`VPointer`/`VTransform`（`VPlan` 架构）；10.3 G1 JEP 475 & JEP 522；10.4 JDK 8u AppCDS | 保持 `STATIC_CXX=true` 与 `GLIBC_2.27` 最低基线零新增外部依赖，全量回归通过 |
+| **Phase 10** | 现代 C++17 基座升级 + C2 SLP `VTransform` 重构 + G1 JEP 475/522 + JFR 加固 + 现代 AppCDS | **`[x] 100% 已完成 (Commits 9d4083b76b..07c71f8712)`** | 10.1 `-std=gnu++17 -fno-sized-deallocation` 升级；10.2 C2 SuperWord `VLoop`/`VPointer`/`VTransform`；10.3/10.3B G1 JEP 522 双卡表无同步写屏障与 JEP 475 [`G1BarrierSetC2`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/g1BarrierSetC2.hpp) 延迟展开；10.4A JFR 异步栈回溯加固；10.4B 现代 AppCDS（含 `UNREGISTERED`、`ArchiveClassesAtExit`、`AutoCreateSharedArchive`） | 保持 `STATIC_CXX=true` 与 `GLIBC_2.27` 基线；10.3B `395/395` 全绿；10.4B `31/31` InternalVMTests + `53/53` `jtreg` + `9/9` `AppCDSModernVerify` 通过 |
+| **Phase 11** | 生产就绪全栈优化、G1 并行/内存归还、NUMA、生态工具链与全量验证收官（M1–M6.3） | **`[x] 100% 已完成 (Base Commit 07c71f8712 + M1–M6.3 工作区交付)`** | M1 `Bits`/`ByteArrayAccess`/`zcrc32` + `-XX:+UseRVC` + 残留 `Unimplemented()` 清理；M2 `Zicboz`/`Zicbop` + RVV `Adler32`/`Base64` + C1 `emit_string_compare` + 超越函数桩；M3 JEP 307/346 + G1 调优；M4 `-XX:+UseNUMA`/JEP 345 + Phase 10.3 卡表竞态修复；M5 `hsdis`/`USDT`/构建变体；M6.1–M6.3 15 项 HotSpot/RVV 修复、双构建全量验收与文档归档 | 双构建无包装 `images/`（`STATIC_CXX=true`、`<= GLIBC_2.27`、0 测试 diff、0 Lilliput/Loom）；`30` 组 `jtreg` 归档（`hs-compiler-*` `533/0/0`、`jdk-jdi` `148/0/0`、`hs-gc` `104/103`、`langtools` `3,122/3,122`）；独立 E2E Tiers 1–5 `238/238`（FD）/ `236/236`（REL）全绿 |
 
 ---
 
@@ -537,23 +538,93 @@
 
 ---
 
-## 九点五、【Phase 10】现代 C++17 基座升级、C2 `VTransform` 向量化、G1 JEP 475/522 与 AppCDS 路线图
+## 九点五、【Phase 10】现代 C++17 基座升级、C2 `VTransform` 向量化、G1 JEP 475/522、JFR 加固与现代 AppCDS（已完成 100%）
 
-* **阶段定位**：在严守 JDK 1.8 外部兼容性与 `GLIBC_2.27` 最低运行库基线的前提下，升级 C++17 编译标准并推进四大高阶演进任务
-* **阶段Checklist**：
-  - [x] **【Sprint Card 10.1】升级 C++17 编译标准基座（`-std=gnu++17 -fno-sized-deallocation`）**：
+* **阶段定位**：在严守 JDK 1.8 外部兼容性与 `GLIBC_2.27` 最低运行库基线的前提下，完成 C++17 编译标准升级及四大高阶演进提交（`Commits 9d4083b76b..07c71f8712`）
+* **阶段状态**：**`[x] 100% 已完成 (Commits 9d4083b76b, 95bf10b37e, d0afbb7843, ec2a531750, 21573f6142, 2688797da8, 07c71f8712)`**
+* **阶段 Checklist**：
+  - [x] **【Sprint Card 10.1】升级 C++17 编译标准基座（`-std=gnu++17 -fno-sized-deallocation`，`Commits 9d4083b76b, 95bf10b37e`）**：
     - 修改 [`common/autoconf/flags.m4`](file:///Users/wujiahua/code/riscv-port-jdk8u/common/autoconf/flags.m4)、[`common/autoconf/generated-configure.sh`](file:///Users/wujiahua/code/riscv-port-jdk8u/common/autoconf/generated-configure.sh) 及三套 `spec.gmk`，将 `-std=gnu++98` 升级为 `-std=gnu++17 -fno-sized-deallocation -Wno-literal-suffix -Wno-narrowing -Wno-register`；
     - 修复 [`cpCache.hpp:195`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/oops/cpCache.hpp#L195) 与 [`dependencies.hpp:173`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/code/dependencies.hpp#L173) 负数左移枚举常量表达式错误、[`compiledIC.cpp:225`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/code/compiledIC.cpp#L225) `address == false` 比较错误、以及 [`unsafe.cpp:988`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/prims/unsafe.cpp#L988) `DAC_Args` 宏字符串字面量拼接错误；
+    - 后续提交 `95bf10b37e`（6 files）进一步修复 `fastdebug` 下 CRC32 `MaxVectorSize <= 16` 检查（[`macroAssembler_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/macroAssembler_riscv.cpp)）、C++17 `ciBaseObject` / `ciMetadata` 虚表发射及 SA `DeoptReason` 常量（[`vmStructs.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/runtime/vmStructs.cpp)）；
     - `release` 与 `fastdebug` 全量清空重编译 0 错误通过，实测确认 `STATIC_CXX=true`（零 `libstdc++.so` / `libgcc_s.so` 动态依赖）与 `GLIBC_2.27` 符号基线 100% 保持不变。
-  - [ ] **【Sprint Card 10.2】C2 SuperWord 借鉴 LLVM `VPlan` 的现代重构（`VLoop` / `VPointer` / `VTransform`）**：
-    - 引入 JDK 22~26 Emanuel Peter 主导的 `VLoopAnalyzer`、`VPointer`、`VTransformGraph` 与向量化 Cost Model，取代旧版原位修改 Ideal Graph 的 SLP 实现，直接驱动 [`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) 后端。
-  - [ ] **【Sprint Card 10.3】G1 GC JEP 475（写屏障延迟展开）与 JEP 522（双卡表消除写屏障同步）**：
-    - 第一步（JEP 475）：在 `MemNode` 引入轻量级 `_barrier_data` 标记，将 G1 SATB 前置屏障与 Card Table 后置屏障推迟到 [`Matcher`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/matcher.cpp) 与 [`riscv.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv.ad) 阶段展开，消除 C2 中端 IR 膨胀；
-    - 第二步（JEP 522）：将卡表基址改为 `JavaThread` (`xthread`) 线程局部偏移寻址，基于 [`G1SATBCardTableLoggingModRefBS`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1SATBCardTableModRefBS.hpp) 实现双卡表切换，彻底拔掉 Mutator 引用写入热路径上的 `MemBarVolatile` (`fence rw, rw`) 与 `DirtyCardQueue` 同步开销。
-  - [ ] **【Sprint Card 10.4】JDK 8u AppCDS（Application Class-Data Sharing，应用类数据共享）**：
-    - 在 Phase 6 已打通 RISC-V 64 基础系统类 CDS（`-Xshare:dump` / `-Xshare:on`）的基础上，扩展支持应用类加载器（`URLClassPath` / `AppClassLoader`）的 Class 元数据归档与共享映射（对标 JEP 310 / JEP 350 动态归档），大幅缩短大型 Java 应用在 RISC-V 上的冷启动时间与多进程内存占用。
+  - [x] **【Sprint Card 10.2】C2 SuperWord 借鉴 LLVM `VPlan` 的现代重构（`VLoop` / `VPointer` / `VTransform`，`Commit d0afbb7843`，`34 files, +7,833/-2,914`）**：
+    - 引入 [`mempointer.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/mempointer.hpp) / [`mempointer.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/mempointer.cpp)、[`noOverflowInt.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/noOverflowInt.hpp)、[`vectorization.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vectorization.hpp) / [`vectorization.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vectorization.cpp)、[`vtransform.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vtransform.hpp) / [`vtransform.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vtransform.cpp)、[`superwordVTransformBuilder.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/superwordVTransformBuilder.hpp) / [`superwordVTransformBuilder.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/superwordVTransformBuilder.cpp)、[`superword.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/superword.cpp) 与 [`vectornode.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vectornode.cpp)，取代旧版原位修改 Ideal Graph 的 SLP 实现，并同步扩充 [`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad)（+460 行）与 [`riscv.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv.ad) 驱动向量后端。
+  - [x] **【Sprint Card 10.3】G1 GC JEP 522（双卡表无同步写屏障）与 JEP 475（写屏障延迟展开，`Commits ec2a531750, 21573f6142`）**：
+    - 第一步（`ec2a531750`, 8 files）：在 [`g1SATBCardTableModRefBS.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1SATBCardTableModRefBS.cpp)、[`g1CollectedHeap.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1CollectedHeap.cpp) 与 [`heapRegion.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/heapRegion.cpp) 落地 G1 JEP 522 线程局部双卡表切换与无同步写后屏障，并拔掉热路径 `MemBarVolatile`（注：M4 进一步根治了 `ec2a531750` 中 `G1ScanDirtyCardsRegionClosure`/`free_region` 遗留的并发卡表竞态）；
+    - 第二步（`21573f6142`, 19 files, `+1,896/-64`）：落地完整 JEP 475 Late Barrier Expansion（[`g1BarrierSetC2.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/g1BarrierSetC2.hpp) / [`g1BarrierSetC2.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/g1BarrierSetC2.cpp)、`G1PreBarrierStubC2`、RISC-V `g1_write_barrier_{pre,post}_c2` 与 [`riscv.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv.ad) 15 条 `g1*` AD 规则），双构建 `395/395`（`gc` 104+103、`compiler +UseG1GC` 62、`default-GC` 16、`InternalVMTests` 32）100% 通过。
+  - [x] **【Sprint Card 10.4A】RISC-V 64 JFR 异步栈回溯加固与 12 项上游 JFR 增强（`Commit 2688797da8`，`32 files, +1,327/-106`）**：
+    - 在 [`frame_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/frame_riscv.cpp)、[`thread_linux_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/os_cpu/linux_riscv/vm/thread_linux_riscv.cpp) 与 [`vm_version_ext_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/vm_version_ext_riscv.cpp) 加固 RISC-V 64 JFR 异步采样栈回溯，并在 [`jfrThreadSampler.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/jfr/periodic/sampling/jfrThreadSampler.cpp)、[`jfrPeriodic.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/jfr/periodic/jfrPeriodic.cpp) 等合入 `DirectBufferStatisticsEvent` 等 12 项上游增强。
+  - [x] **【Sprint Card 10.4B】现代 AppCDS（超越 Dragonwell 8，融合 JDK 11–26 特性，`Commit 07c71f8712`，`27 files, +3,417/-166`）**：
+    - 实现 Boot/Ext/AppClassLoader 共享与自定义 `UNREGISTERED` 加载器共享（[`classListParser.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/classfile/classListParser.hpp)、[`classLoaderExt.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/classfile/classLoaderExt.cpp)、[`systemDictionaryShared.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/classfile/systemDictionaryShared.hpp)、[`filemap.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/memory/filemap.cpp)）、LCP 部署路径重定位、`-XX:+AppCDSVerifyJarCRC32`、`-XX:ArchiveClassesAtExit` 与 `-XX:+AutoCreateSharedArchive`；
+    - 双构建零测试修改通过 **`31/31` `InternalVMTests`、`53/53` `jtreg`、`9/9` `AppCDSModernVerify`**。
   - [x] **【Sprint Card 10.0】架构边界守护（64-bit Object Header 与上游原版 Loom 列入禁区，详见文档 12）**：
     - 详见 [`docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/12-HIGH-VERSION-BACKPORT-EVALUATION-AND-BOUNDARIES.md)。64-bit MarkWord 紧凑对象头（Project Lilliput, JEP 450/519）与上游原版 `stackChunkOop` Loom 因破坏 JDK 8 偏向锁/栈锁/`Unsafe` 偏移契约及 GC 栈扫描模型，明确列为 Tier C 禁区。
+
+---
+
+## 九点六、【Phase 11】生产就绪、性能快路径、G1/NUMA 生态与全量验证收官（M1–M6.3，已完成 100%）
+
+* **阶段定位**：围绕性能快路径与 RVC 代码密度（M1）、P2 缓存操作/RVV 算子/超越函数桩（M2）、G1 并行 Full GC/内存归还/调优（M3）、NUMA 亲和性与 JEP 345（M4）、`hsdis`/`USDT`/构建变体（M5）以及全量集成、深水区缺陷修复、30 组 `jtreg` 回归、5 层独立对抗验证与文档归档（M6.1–M6.3）实现生产级收官。
+* **阶段状态**：**`[x] 100% 已完成 (Base Commit 07c71f8712 + 工作区 109 个源码/构建修改文件 + 29 个新增 G1/NUMA 文件 + docs/ 归档)`**
+* **完整架构与验证实录**：详见 [`14-PHASE11-PRODUCTION-READINESS-AND-VERIFICATION.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/14-PHASE11-PRODUCTION-READINESS-AND-VERIFICATION.md)
+
+### 【Sprint Card 11.1 (M1)】性能快路径、`-XX:+UseRVC` 压缩指令与残留 `Unimplemented()` 清理（F1–F5）
+* **责任模块**：`jdk/src/share/`, `hotspot/src/share/vm/prims/`, `hotspot/src/cpu/riscv/vm/`, `hotspot/src/os_cpu/linux_riscv/vm/`
+* **状态**：`[x] 100% 已完成 (M1A + M1B Gate PASS)`
+* **对应源码**：[`jvm.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/prims/jvm.cpp), [`VM.java`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/classes/sun/misc/VM.java), [`Bits.java`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/classes/java/nio/Bits.java), [`ByteArrayAccess.java`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/classes/sun/security/provider/ByteArrayAccess.java), [`zcrc32.c`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/native/java/util/zip/zlib/zcrc32.c), [`assembler_riscv.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/assembler_riscv.hpp), [`macroAssembler_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/macroAssembler_riscv.cpp), [`nativeInst_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/nativeInst_riscv.cpp), [`riscv.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv.ad), [`os_linux_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/os_cpu/linux_riscv/vm/os_linux_riscv.cpp)
+* **核心验收 Checklist**：
+  - [x] `jvm.cpp` 注入 `"sun.nio.avoidUnalignedAccesses"` 并在 `sun.misc.VM.saveAndRemoveProperties` 脱敏保存，联动 `Bits.unaligned()` 与 `ByteArrayAccess.unaligned()`；
+  - [x] `zcrc32.c:106` 启用 RV64 `W == 8`（`BYFOUR` 64-bit 切片）；
+  - [x] 保持 `-XX:+UseRVC` 默认 `false`（[`globals_riscv.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/globals_riscv.hpp)），实现 `CompressibleRegion`/`NoCompressibleRegion`、35 条 RV64C 编码器与 4 项 RVC 对齐/异常 PC 修复，验证 `1,040/1,040` `jtreg` 通过及 `-17.0%` C2 / `-25.58%` `heavyKernel_2` 代码缩减；
+  - [x] 清零 `-XX:+VerifyStackAtCalls`（`0xbadb100d` 哨兵）、C1 `breakpoint()`（`ebreak()`）、`trace_block_entry` 与 `NativeCall`/`NativeJump` `insert`/`replace_mt_safe` 的 `Unimplemented()` 桩。
+
+### 【Sprint Card 11.2 (M2)】P2 缓存操作（`Zicboz`/`Zicbop`）、RVV 内联算子、C1 字符串比较与超越函数桩（F6–F10）
+* **责任模块**：`hotspot/src/cpu/riscv/vm/`, `hotspot/src/os_cpu/linux_riscv/vm/`, `hotspot/src/share/vm/opto/`, `jdk/src/share/classes/java/util/Base64.java`
+* **状态**：`[x] 100% 已完成 (M2A Iter 3 + M2B Iter 2 Gate PASS)`
+* **对应源码**：[`vm_version_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/vm_version_riscv.cpp), [`prefetch_linux_riscv.inline.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/os_cpu/linux_riscv/vm/prefetch_linux_riscv.inline.hpp), [`Base64.java`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/classes/java/util/Base64.java), [`stubGenerator_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/stubGenerator_riscv.cpp), [`stubRoutines_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/stubRoutines_riscv.cpp), [`c1_LIRAssembler_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/c1_LIRAssembler_riscv.cpp), [`library_call.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/library_call.cpp)
+* **核心验收 Checklist**：
+  - [x] 接入 `riscv_hwprobe` `Zicboz`/`Zicbop` 探测、`cbo.zero` 清零与 `Prefetch::read/write`（QEMU `UseZicbop` 默认 `false` 且严禁传入 `zicbop=true`）；
+  - [x] 实现 `Adler32` RVV（`UseAdler32Intrinsics`, `NMAX=5552`）与 `Base64` RVV（`UseBASE64Intrinsics`, `encodeBlock`/`decodeBlock` + M6.2 前向重叠及 §6.2 `2*VLMAX` 边界加固）；
+  - [x] 实现 C1 `emit_string_compare` 与超越函数汇编桩（`dsin`/`dcos`/`dlog`/`dexp`/`dpow` + Payne-Hanek 回退），完成 `412/412` + `630/630` `jtreg`、`81,631+` 数学点 `0` ULP 越界及 `2.62M` Base64 差分验证。
+
+### 【Sprint Card 11.3 (M3)】G1 并行 Full GC（JEP 307）、周期性 GC 与内存归还（JEP 346）及轻量调优（F11–F13）
+* **责任模块**：`hotspot/src/share/vm/gc_implementation/g1/`, `hotspot/src/share/vm/gc_interface/`, `hotspot/src/share/vm/runtime/`
+* **状态**：`[x] 100% 已完成 (Iter 3 Gate PASS)`
+* **对应源码**：[`g1FullCollector.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1FullCollector.cpp)（及 `24` 个 `g1Full*.*` 新增文件）, [`g1MarkSweep.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1MarkSweep.cpp), [`concurrentG1RefineThread.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/concurrentG1RefineThread.cpp), [`g1BlockOffsetTable.inline.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1BlockOffsetTable.inline.hpp), [`heapRegionManager.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/heapRegionManager.cpp), [`g1ParScanThreadState.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1ParScanThreadState.cpp), [`g1CollectorPolicy.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1CollectorPolicy.cpp), [`collectionSetChooser.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/collectionSetChooser.hpp)
+* **核心验收 Checklist**：
+  - [x] 落地 JEP 307 `G1FullCollector` 四阶段并行 Full GC 并完整保留 Phase 10.3 卡表清零；
+  - [x] 落地 JEP 346 `G1PeriodicGC*`、`_g1_periodic_collection` 与 `MADV_DONTNEED` 物理页归还，修复 `shrink_by` 无符号下溢、热卡/RSet 已解提交护栏及 Region-0 BOT `index_for(_bottom)` 断言（实测 `VmRSS` 最高降幅 `-239,492 KB`）；
+  - [x] 落地 `JDK-8288966` 动态 PLAB 倍增、`JDK-8343189` 策略初值与 `JDK-8351405` Mixed GC RSet 权重排序，通过 `139/139` GC `jtreg` 与 `28/28` F11/F13 压测。
+
+### 【Sprint Card 11.4 (M4)】Linux/RISC-V `-XX:+UseNUMA` 与 JEP 345 NUMA-aware G1（F14–F15）
+* **责任模块**：`hotspot/src/os/linux/vm/`, `hotspot/src/share/vm/gc_implementation/g1/`
+* **状态**：`[x] 100% 已完成 (Iter 3 Gate PASS)`
+* **对应源码**：[`os_linux.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/os/linux/vm/os_linux.cpp), [`g1NUMA.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1NUMA.cpp)（及 `5` 个 `g1NUMA*.*` 新增文件）, [`g1RegionToSpaceMapper.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1RegionToSpaceMapper.hpp), [`heapRegionSet.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/heapRegionSet.cpp), [`g1AllocRegion.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1AllocRegion.cpp), [`g1CollectedHeap.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/gc_implementation/g1/g1CollectedHeap.cpp)
+* **核心验收 Checklist**：
+  - [x] 修复 Linux/RISC-V `SYS_getcpu = 168`、`SYS_move_pages = 239` 与无 `libnuma.so.1` / `-XX:+ForceNUMA` 安全单节点回退；
+  - [x] 实现 JEP 345 `G1NUMA`/`G1NUMAStats`、每节点分配区及 `needs_deferred_pretouch()` 隔离；
+  - [x] 根治 Phase 10.3 `G1ScanDirtyCardsRegionClosure::doHeapRegion` 与 `free_region` 并发卡表竞态，`346/346` GC `jtreg`、`20/20` `TestShrinkDefragmentedHeap`（`ParallelGCThreads=14`）及 `mincore()` 多节点仿制库全部 PASS。
+
+### 【Sprint Card 11.5 (M5)】生态工具链（`hsdis-riscv64.so`、Linux `USDT` 与构建变体）（F16–F17）
+* **责任模块**：`hotspot/src/share/tools/hsdis/`, `hotspot/make/`, `hotspot/src/share/vm/utilities/`
+* **状态**：`[x] 100% 已完成 (Iter 1 Gate PASS)`
+* **对应源码**：[`hsdis.c`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/tools/hsdis/hsdis.c), [`hsdis/Makefile`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/tools/hsdis/Makefile), [`elfFile.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/utilities/elfFile.cpp), [`disassembler_riscv.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/disassembler_riscv.hpp), [`dtrace.make`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/make/linux/makefiles/dtrace.make), [`buildtree.make`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/make/linux/makefiles/buildtree.make), [`hotspot/make/Makefile`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/make/Makefile), [`gcc.make`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/make/linux/makefiles/gcc.make)
+* **核心验收 Checklist**：
+  - [x] 完成 `hsdis.c` (`"riscv:rv64"`)、`hsdis/Makefile` 交叉规则与 `elfFile.cpp` `noexecstack` 适配（容器无 `binutils` 时安全跳过 `.so`，合成桩 `dlopen` 反汇编 4B+2B RVC 验证通过）；
+  - [x] 修复 `dtrace.make` `ALT_SDT_H` / `SYSROOT` 交叉探测（容器无 `sys/sdt.h` 时安全禁用）；
+  - [x] 完成 `buildtree.make` `LP64 = 1` 与 `core` 变体 `7.3M` `libjvm.so` 链接验证（记录上游共享层 `jfrType.cpp` `!COMPILER2` 边界）。
+
+### 【Sprint Card 11.6 (M6.1–M6.3)】全量构建、ABI/边界验收、SuperWord/JDI 修复、扩展 `jtreg`/E2E/微基准与文档归档（F18–F21）
+* **责任模块**：`hotspot/src/`, `docs/`
+* **状态**：`[x] 100% 已完成 (M6.1 + M6.2 Gate PASS；M6.3 文档归档与仓库卫生清理完成)`
+* **对应源码与文档**：[`deoptimization.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/runtime/deoptimization.cpp), [`vectorization.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vectorization.cpp), [`vtransform.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/vtransform.cpp), [`superword.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/superword.cpp), [`dictionary.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/classfile/dictionary.cpp), [`sharedRuntime_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/sharedRuntime_riscv.cpp), [`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad), [`matcher.hpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/opto/matcher.hpp), [`interp_masm_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/interp_masm_riscv.cpp), [`templateInterpreter_riscv.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/templateInterpreter_riscv.cpp), [`14-PHASE11-PRODUCTION-READINESS-AND-VERIFICATION.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/14-PHASE11-PRODUCTION-READINESS-AND-VERIFICATION.md), [`TASK-BOARD.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/TASK-BOARD.md), [`README.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/README.md)
+* **核心验收 Checklist**：
+  - [x] 修复 M6.1 `13` 个 HotSpot 文件（`T2-F4-01` 异步异常、`CastP2X`、`Dictionary::unlink`、`VTransform`/RVV 安全点/`MaxVectorSize=8`、`jdk-jdi` PopFrame/EarlyReturn）与 M6.2 `2` 个 RVV 后端加固文件（`Base64.decodeBlock` 前向重叠与 §6.2 `2*VLMAX` 预填充、`CRC32` `vsrl_vi`）；
+  - [x] `fastdebug` 与 `release` 双配置重建纯净无包装 `images/`，`libjvm.so` `cmp -s` 一致，`STATIC_CXX=true`，最高 `GLIBC_2.27`，`0` 测试/构建脚本 diff，`0` Lilliput/Loom；
+  - [x] 完成 `30` 组 `jtreg` 归档（`hs-compiler-{norvc,rvc}` M6.2 后双构建 `533/0/0`、`jdk-jdi` `148/0/0`、`hs-gc` `104/103`、`langtools` `3,122/3,122`、`hs-jvmti` `2/2`、`hs-cgroup` `2/2`）；
+  - [x] 完成独立 5 层 E2E（`fastdebug` `238/238` / `658` 断言、`release` `236/236` / `623` 断言、`HS_DELTA=0`）、`AsyncGetCallTrace` + `cgroup v2` + `BENCH-01..08` 实测；
+  - [x] 清理根目录遗留 `JTwork/`，完成 `docs/14`、`TASK-BOARD.md` 与 `README.md` 归档并校验全部新增源码路径链接零失效。
 
 ---
 

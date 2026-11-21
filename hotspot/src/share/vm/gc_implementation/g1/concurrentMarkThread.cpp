@@ -76,6 +76,13 @@ public:
   }
 };
 
+class CMResizeHeap: public VoidClosure {
+public:
+  void do_void() {
+    G1CollectedHeap::heap()->resize_heap_after_conc_mark();
+  }
+};
+
 
 
 void ConcurrentMarkThread::run() {
@@ -283,6 +290,13 @@ void ConcurrentMarkThread::run() {
         _cm->clearNextBitmap();
       } else {
         assert(!G1VerifyBitmaps || _cm->nextMarkBitmapIsClear(), "Next mark bitmap must be clear");
+      }
+
+      if (!cm()->has_aborted() && MaxHeapFreeRatio < 100 &&
+          g1h->capacity() > g1h->collector_policy()->min_heap_byte_size()) {
+        CMResizeHeap resize_cl;
+        VM_CGC_Operation op(&resize_cl, "GC resize", false /* needs_pll */);
+        VMThread::execute(&op);
       }
     }
 

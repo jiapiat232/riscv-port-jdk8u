@@ -82,19 +82,39 @@ void InterpreterMacroAssembler::call_VM_base(Register oop_result,
 
 void InterpreterMacroAssembler::check_and_handle_popframe(Register java_thread) {
   if (JvmtiExport::can_pop_frame()) {
+#ifdef HOTSWAP
     Label L;
+    // Initiate popframe handling only if popframe_pending_bit is set
+    // and popframe_processing_bit is not already set (to avoid recursion
+    // during monitorexit inside remove_activation).
     lwu(t0, Address(java_thread, JavaThread::popframe_condition_offset()));
-    beqz(t0, L);
-    stop("popframe requested");
+    andi(t1, t0, JavaThread::popframe_pending_bit);
+    beqz(t1, L);
+    andi(t1, t0, JavaThread::popframe_processing_bit);
+    bnez(t1, L);
+    movptr(t0, (intptr_t)Interpreter::remove_activation_preserving_args_entry_addr());
+    ld(t0, Address(t0, 0));
+    jr(t0);
     bind(L);
+#endif
   }
 }
 
 void InterpreterMacroAssembler::check_and_handle_earlyret(Register java_thread) {
   if (JvmtiExport::can_force_early_return()) {
     Label L;
-    lwu(t0, Address(java_thread, JavaThread::jvmti_thread_state_offset()));
+    ld(t0, Address(java_thread, JavaThread::jvmti_thread_state_offset()));
     beqz(t0, L);
+    lwu(t1, Address(t0, in_bytes(JvmtiThreadState::earlyret_state_offset())));
+    assert(JvmtiThreadState::earlyret_inactive == 0, "must be 0");
+    beqz(t1, L);
+    // Load _earlyret_tos and dispatch to _earlyret_entry[_earlyret_tos]
+    lwu(t1, Address(t0, in_bytes(JvmtiThreadState::earlyret_tos_offset())));
+    slli(t1, t1, LogBytesPerWord);
+    movptr(t0, (intptr_t)Interpreter::earlyret_entry_table());
+    add(t0, t0, t1);
+    ld(t0, Address(t0, 0));
+    jr(t0);
     bind(L);
   }
 }
@@ -103,19 +123,24 @@ void InterpreterMacroAssembler::load_earlyret_value(TosState state) {
   Register thread = xthread;
   ld(t0, Address(thread, JavaThread::jvmti_thread_state_offset()));
   int off = in_bytes(JvmtiThreadState::earlyret_value_offset());
+  int oop_off = in_bytes(JvmtiThreadState::earlyret_oop_offset());
   switch (state) {
-    case atos: ld(x10, Address(t0, off)); break;
-    case ltos: ld(x10, Address(t0, off)); break;
+    case atos: ld(x10, Address(t0, oop_off)); break;
+    case ltos: ld(x10, Address(t0, off));     break;
     case btos:
     case ztos:
     case ctos:
     case stos:
-    case itos: lwu(x10, Address(t0, off)); break;
-    case ftos: flw(f10, Address(t0, off)); break;
-    case dtos: fld(f10, Address(t0, off)); break;
+    case itos: lw(x10, Address(t0, off));     break;
+    case ftos: flw(f10, Address(t0, off));    break;
+    case dtos: fld(f10, Address(t0, off));    break;
     case vtos: break;
     default  : ShouldNotReachHere();
   }
+  sd(zr, Address(t0, oop_off));
+  sd(zr, Address(t0, off));
+  li(t1, (intptr_t)ilgl);
+  sw(t1, Address(t0, in_bytes(JvmtiThreadState::earlyret_tos_offset())));
 }
 
 // Expression stack operations
@@ -218,6 +243,14 @@ void InterpreterMacroAssembler::prepare_to_jump_from_interpreted() {
 
 void InterpreterMacroAssembler::jump_from_interpreted(Register method, Register temp) {
   prepare_to_jump_from_interpreted();
+  if (JvmtiExport::can_post_interpreter_events()) {
+    Label run_compiled_code;
+    lwu(temp, Address(xthread, JavaThread::interp_only_mode_offset()));
+    beqz(temp, run_compiled_code);
+    ld(temp, Address(method, Method::interpreter_entry_offset()));
+    jr(temp);
+    bind(run_compiled_code);
+  }
   ld(temp, Address(method, Method::from_interpreted_offset()));
   jr(temp);
 }

@@ -31,6 +31,7 @@ import static java.lang.Long.reverseBytes;
 import java.nio.ByteOrder;
 
 import sun.misc.Unsafe;
+import sun.misc.VM;
 
 /**
  * Optimized methods for converting between byte[] and int[]/long[], both for
@@ -95,7 +96,8 @@ final class ByteArrayAccess {
             (new sun.security.action.GetPropertyAction("os.arch", ""));
         return arch.equals("i386") || arch.equals("x86") || arch.equals("amd64")
             || arch.equals("x86_64") || arch.equals("ppc64") || arch.equals("ppc64le")
-            || arch.equals("aarch64");
+            || arch.equals("aarch64")
+            || (arch.equals("riscv64") && !VM.avoidUnalignedAccesses());
     }
 
     /**

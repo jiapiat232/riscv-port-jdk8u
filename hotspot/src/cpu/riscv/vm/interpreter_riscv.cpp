@@ -162,25 +162,25 @@ void InterpreterGenerator::generate_transcendental_entry(AbstractInterpreter::Me
   address fn = NULL;
   switch (kind) {
   case Interpreter::java_lang_math_sin :
-    fn = CAST_FROM_FN_PTR(address, SharedRuntime::dsin);
+    fn = StubRoutines::riscv::dsin();
     break;
   case Interpreter::java_lang_math_cos :
-    fn = CAST_FROM_FN_PTR(address, SharedRuntime::dcos);
+    fn = StubRoutines::riscv::dcos();
     break;
   case Interpreter::java_lang_math_tan :
     fn = CAST_FROM_FN_PTR(address, SharedRuntime::dtan);
     break;
   case Interpreter::java_lang_math_log :
-    fn = CAST_FROM_FN_PTR(address, SharedRuntime::dlog);
+    fn = StubRoutines::riscv::dlog();
     break;
   case Interpreter::java_lang_math_log10 :
     fn = CAST_FROM_FN_PTR(address, SharedRuntime::dlog10);
     break;
   case Interpreter::java_lang_math_exp :
-    fn = CAST_FROM_FN_PTR(address, SharedRuntime::dexp);
+    fn = StubRoutines::riscv::dexp();
     break;
   case Interpreter::java_lang_math_pow :
-    fn = CAST_FROM_FN_PTR(address, SharedRuntime::dpow);
+    fn = StubRoutines::riscv::dpow();
     break;
   default:
     ShouldNotReachHere();

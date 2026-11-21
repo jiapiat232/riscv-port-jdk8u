@@ -192,7 +192,9 @@ NOINLINE frame os::current_frame() {
 // instruction after the faulting load or store.
 static address handle_unsafe_access(JavaThread* thread, address pc) {
   // pc is the instruction which we must emulate
-  address npc = pc + 4;
+  address npc = pc + (NativeInstruction::is_compressed_at(pc)
+                      ? NativeInstruction::compressed_instruction_size
+                      : NativeInstruction::instruction_size);
 
   // request an async exception
   thread->set_pending_unsafe_access_error();
@@ -639,13 +641,24 @@ struct riscv_hwprobe_t {
 #define   RISCV_HWPROBE_MISALIGNED_VECTOR_FAST   3
 #endif
 
+#ifndef RISCV_HWPROBE_EXT_ZICBOZ
+#define RISCV_HWPROBE_EXT_ZICBOZ                 (1ULL << 6)
+#endif
+#ifndef RISCV_HWPROBE_EXT_ZICBOP
+#define RISCV_HWPROBE_EXT_ZICBOP                 (1ULL << 60)
+#endif
+#ifndef RISCV_HWPROBE_KEY_ZICBOZ_BLOCK_SIZE
+#define RISCV_HWPROBE_KEY_ZICBOZ_BLOCK_SIZE      6
+#endif
+
 bool VM_Version::riscv_hwprobe() {
   struct riscv_hwprobe_t query[] = {
     {RISCV_HWPROBE_KEY_BASE_BEHAVIOR, 0},
     {RISCV_HWPROBE_KEY_IMA_EXT_0, 0},
     {RISCV_HWPROBE_KEY_CPUPERF_0, 0},
     {RISCV_HWPROBE_KEY_MISALIGNED_SCALAR_PERF, 0},
-    {RISCV_HWPROBE_KEY_MISALIGNED_VECTOR_PERF, 0}
+    {RISCV_HWPROBE_KEY_MISALIGNED_VECTOR_PERF, 0},
+    {RISCV_HWPROBE_KEY_ZICBOZ_BLOCK_SIZE, 0}
   };
 
   long ret = syscall(NR_riscv_hwprobe, &query[0], sizeof(query) / sizeof(query[0]), 0, NULL, 0);
@@ -719,6 +732,28 @@ bool VM_Version::riscv_hwprobe() {
         FLAG_SET_DEFAULT(UseZvkned, true);
       }
     }
+    if (ext & RISCV_HWPROBE_EXT_ZICBOZ) {
+      _cpuFeatures |= CPU_ZICBOZ;
+    }
+    if (ext & RISCV_HWPROBE_EXT_ZICBOP) {
+      _cpuFeatures |= CPU_ZICBOP;
+      if (FLAG_IS_DEFAULT(UseZicbop)) {
+        FLAG_SET_DEFAULT(UseZicbop, true);
+      }
+    }
+  }
+
+  if (query[5].key != -1 && query[5].value >= 16 && query[5].value <= 2048 &&
+      is_power_of_2((size_t)query[5].value)) {
+    _cpuFeatures |= CPU_ZICBOZ;
+    _zicboz_block_size = (int)query[5].value;
+    _L1_data_cache_line_size = (unsigned int)query[5].value;
+    if (FLAG_IS_DEFAULT(CacheLineSize)) {
+      FLAG_SET_DEFAULT(CacheLineSize, (intx)_zicboz_block_size);
+    }
+    if (FLAG_IS_DEFAULT(UseZicboz) && CacheLineSize == _zicboz_block_size) {
+      FLAG_SET_DEFAULT(UseZicboz, true);
+    }
   }
 
   bool scalar_perf_known = false;
@@ -735,10 +770,12 @@ bool VM_Version::riscv_hwprobe() {
     FLAG_SET_DEFAULT(AvoidUnalignedAccesses, !scalar_unaligned_fast);
   }
 
+#ifdef COMPILER2
   if (query[4].key != -1 && query[4].value != 0 && FLAG_IS_DEFAULT(AlignVector)) {
     bool vector_unaligned_fast = (query[4].value == RISCV_HWPROBE_MISALIGNED_VECTOR_FAST);
     FLAG_SET_DEFAULT(AlignVector, !vector_unaligned_fast);
   }
+#endif
 
   return true;
 }

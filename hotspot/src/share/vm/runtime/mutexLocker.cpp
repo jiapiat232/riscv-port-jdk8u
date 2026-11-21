@@ -71,6 +71,9 @@ Monitor* Threads_lock                 = NULL;
 Monitor* CGC_lock                     = NULL;
 Monitor* STS_lock                     = NULL;
 Monitor* SLT_lock                     = NULL;
+#if INCLUDE_ALL_GCS
+Mutex*   CGC_PLL_lock                 = NULL;
+#endif
 Monitor* iCMS_lock                    = NULL;
 Monitor* FullGCCount_lock             = NULL;
 Monitor* CMark_lock                   = NULL;
@@ -267,6 +270,11 @@ void mutex_init() {
   def(MemberNameTable_lock         , Mutex  , nonleaf+1,   false); // Used to protect MemberNameTable
 
   def(CompiledIC_lock              , Mutex  , nonleaf+2,   false); // locks VtableStubs_lock, InlineCacheBuffer_lock
+#if INCLUDE_ALL_GCS
+  if (UseG1GC) {
+    def(CGC_PLL_lock               , Mutex  , nonleaf+2,   false); // serialize SLT PLL access across Heap_lock & VM ops
+  }
+#endif
   def(CompileTaskAlloc_lock        , Mutex  , nonleaf+2,   true );
   def(CompileStatistics_lock       , Mutex  , nonleaf+2,   false);
   def(MultiArray_lock              , Mutex  , nonleaf+2,   false); // locks SymbolTable_lock

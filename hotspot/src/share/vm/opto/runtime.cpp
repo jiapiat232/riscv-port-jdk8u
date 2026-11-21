@@ -896,6 +896,106 @@ const TypeFunc* OptoRuntime::updateBytesCRC32_Type() {
   return TypeFunc::make(domain, range);
 }
 
+/**
+ * int updateBytesAdler32(int adler, byte* b, int len)
+ */
+const TypeFunc* OptoRuntime::updateBytesAdler32_Type() {
+  int num_args = 3;
+  int argcnt = num_args;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    argcnt += 2;
+  }
+  const Type** fields = TypeTuple::fields(argcnt);
+  int argp = TypeFunc::Parms;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    fields[argp++] = TypeLong::LONG;   // adler
+    fields[argp++] = Type::HALF;
+    fields[argp++] = TypePtr::NOTNULL; // src
+    fields[argp++] = TypeLong::LONG;   // len
+    fields[argp++] = Type::HALF;
+  } else {
+    fields[argp++] = TypeInt::INT;     // adler
+    fields[argp++] = TypePtr::NOTNULL; // src
+    fields[argp++] = TypeInt::INT;     // len
+  }
+  assert(argp == TypeFunc::Parms+argcnt, "correct decoding");
+  const TypeTuple* domain = TypeTuple::make(TypeFunc::Parms+argcnt, fields);
+
+  fields = TypeTuple::fields(1);
+  fields[TypeFunc::Parms+0] = TypeInt::INT; // adler result
+  const TypeTuple* range = TypeTuple::make(TypeFunc::Parms+1, fields);
+  return TypeFunc::make(domain, range);
+}
+
+/**
+ * void base64_encodeBlock(byte* src, int len, byte* dst, int isURL)
+ */
+const TypeFunc* OptoRuntime::base64_encodeBlock_Type() {
+  int num_args = 4;
+  int argcnt = num_args;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    argcnt += 2;
+  }
+  const Type** fields = TypeTuple::fields(argcnt);
+  int argp = TypeFunc::Parms;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    fields[argp++] = TypePtr::NOTNULL; // src
+    fields[argp++] = TypeLong::LONG;   // len
+    fields[argp++] = Type::HALF;
+    fields[argp++] = TypePtr::NOTNULL; // dst
+    fields[argp++] = TypeLong::LONG;   // isURL
+    fields[argp++] = Type::HALF;
+  } else {
+    fields[argp++] = TypePtr::NOTNULL; // src
+    fields[argp++] = TypeInt::INT;     // len
+    fields[argp++] = TypePtr::NOTNULL; // dst
+    fields[argp++] = TypeInt::INT;     // isURL
+  }
+  assert(argp == TypeFunc::Parms+argcnt, "correct decoding");
+  const TypeTuple* domain = TypeTuple::make(TypeFunc::Parms+argcnt, fields);
+
+  fields = TypeTuple::fields(1);
+  fields[TypeFunc::Parms+0] = NULL; // void
+  const TypeTuple* range = TypeTuple::make(TypeFunc::Parms, fields);
+  return TypeFunc::make(domain, range);
+}
+
+/**
+ * int base64_decodeBlock(byte* src, int len, byte* dst, int isURL, int dst_rem)
+ */
+const TypeFunc* OptoRuntime::base64_decodeBlock_Type() {
+  int num_args = 5;
+  int argcnt = num_args;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    argcnt += 3;
+  }
+  const Type** fields = TypeTuple::fields(argcnt);
+  int argp = TypeFunc::Parms;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    fields[argp++] = TypePtr::NOTNULL; // src
+    fields[argp++] = TypeLong::LONG;   // len
+    fields[argp++] = Type::HALF;
+    fields[argp++] = TypePtr::NOTNULL; // dst
+    fields[argp++] = TypeLong::LONG;   // isURL
+    fields[argp++] = Type::HALF;
+    fields[argp++] = TypeLong::LONG;   // dst_rem
+    fields[argp++] = Type::HALF;
+  } else {
+    fields[argp++] = TypePtr::NOTNULL; // src
+    fields[argp++] = TypeInt::INT;     // len
+    fields[argp++] = TypePtr::NOTNULL; // dst
+    fields[argp++] = TypeInt::INT;     // isURL
+    fields[argp++] = TypeInt::INT;     // dst_rem
+  }
+  assert(argp == TypeFunc::Parms+argcnt, "correct decoding");
+  const TypeTuple* domain = TypeTuple::make(TypeFunc::Parms+argcnt, fields);
+
+  fields = TypeTuple::fields(1);
+  fields[TypeFunc::Parms+0] = TypeInt::INT; // decoded bytes or -1 on dst overflow/overlap
+  const TypeTuple* range = TypeTuple::make(TypeFunc::Parms+1, fields);
+  return TypeFunc::make(domain, range);
+}
+
 // for cipherBlockChaining calls of aescrypt encrypt/decrypt, four pointers and a length, returning int
 const TypeFunc* OptoRuntime::cipherBlockChaining_aescrypt_Type() {
   // create input type (domain)

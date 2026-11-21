@@ -101,7 +101,15 @@ class RegisterSaver {
 };
 
 OopMap* RegisterSaver::save_live_registers(MacroAssembler* masm, int additional_frame_words, int* total_frame_words, bool save_vectors) {
-  int frame_words = reg_save_words + additional_frame_words;
+  int vec_words = 0;
+#ifdef COMPILER2
+  if (UseRVV && save_vectors) {
+    vec_words = VectorRegisterImpl::number_of_registers * 16 / wordSize;
+  }
+#else
+  assert(!save_vectors, "vectors are generated only by C2");
+#endif
+  int frame_words = reg_save_words + vec_words + additional_frame_words;
   frame_words = round_to(frame_words, 2); // 16-byte aligned
   *total_frame_words = frame_words;
 
@@ -137,10 +145,46 @@ OopMap* RegisterSaver::save_live_registers(MacroAssembler* masm, int additional_
     map->set_callee_saved(VMRegImpl::stack2reg(sp_offset_in_slots + additional_frame_slots), f->as_VMReg());
   }
 
+#ifdef COMPILER2
+  // Save vector registers: v0..v31 (16 bytes each = 2 words = 4 slots)
+  if (vec_words > 0) {
+    int v_base = 64;
+    __ vsetivli(zr, 16, Assembler::e8, Assembler::m1);
+    for (int i = 0; i < 32; i++) {
+      VectorRegister v = as_VectorRegister(i);
+      int byte_offset = (v_base + 2 * i) * wordSize;
+      int sp_offset_in_slots = 2 * (v_base + 2 * i);
+      __ addi(t0, sp, byte_offset);
+      __ vse8_v(v, t0);
+      for (int s = 0; s < VectorRegisterImpl::max_slots_per_register; s++) {
+        map->set_callee_saved(VMRegImpl::stack2reg(sp_offset_in_slots + s + additional_frame_slots),
+                              v->as_VMReg()->next(s));
+      }
+    }
+  }
+#endif
+
   return map;
 }
 
 void RegisterSaver::restore_live_registers(MacroAssembler* masm, bool restore_vectors) {
+#ifdef COMPILER2
+  // Restore vector registers first, since t0 is used as the address temp
+  // and will be restored by the integer register loop below.
+  if (UseRVV && restore_vectors) {
+    int v_base = 64;
+    __ vsetivli(zr, 16, Assembler::e8, Assembler::m1);
+    for (int i = 0; i < 32; i++) {
+      VectorRegister v = as_VectorRegister(i);
+      int byte_offset = (v_base + 2 * i) * wordSize;
+      __ addi(t0, sp, byte_offset);
+      __ vle8_v(v, t0);
+    }
+  }
+#else
+  assert(!restore_vectors, "vectors are generated only by C2");
+#endif
+
   // Restore floating point registers: f0..f31
   int f_base = 32;
   for (int i = 0; i < 32; i++) {
@@ -171,7 +215,7 @@ void RegisterSaver::restore_live_registers(MacroAssembler* masm, bool restore_ve
 // Calling Conventions
 // -------------------------------------------------------------
 bool SharedRuntime::is_wide_vector(int size) {
-  return false;
+  return UseRVV && size > 0;
 }
 
 uint SharedRuntime::out_preserve_stack_slots() {
@@ -369,14 +413,15 @@ void SharedRuntime::restore_native_result(MacroAssembler *masm, BasicType ret_ty
 SafepointBlob* SharedRuntime::generate_handler_blob(address call_ptr, int poll_type) {
   ResourceMark rm;
   OopMapSet *oop_maps = new OopMapSet();
-  CodeBuffer buffer("handler_blob", 2048, 1024);
+  CodeBuffer buffer("handler_blob", 4096, 1024);
   MacroAssembler* masm = new MacroAssembler(&buffer);
 
   address start = __ pc();
   int frame_size_in_words;
   bool cause_return = (poll_type == POLL_AT_RETURN);
+  bool save_vectors = (poll_type == POLL_AT_VECTOR_LOOP);
 
-  OopMap* map = RegisterSaver::save_live_registers(masm, 0, &frame_size_in_words);
+  OopMap* map = RegisterSaver::save_live_registers(masm, 0, &frame_size_in_words, save_vectors);
 
   Label retaddr;
   __ set_last_Java_frame(sp, noreg, retaddr, t0);
@@ -399,11 +444,11 @@ SafepointBlob* SharedRuntime::generate_handler_blob(address call_ptr, int poll_t
   __ ld(t0, Address(xthread, Thread::pending_exception_offset()));
   __ beqz(t0, noException);
 
-  RegisterSaver::restore_live_registers(masm);
+  RegisterSaver::restore_live_registers(masm, save_vectors);
   __ jmp(StubRoutines::forward_exception_entry());
 
   __ bind(noException);
-  RegisterSaver::restore_live_registers(masm);
+  RegisterSaver::restore_live_registers(masm, save_vectors);
   __ ret();
 
   masm->flush();

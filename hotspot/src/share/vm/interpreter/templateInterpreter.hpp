@@ -139,8 +139,10 @@ class TemplateInterpreter: public AbstractInterpreter {
  public:
 
   static address    remove_activation_early_entry(TosState state) { return _earlyret_entry.entry(state); }
+  static address*   earlyret_entry_table()                        { return (address*)&_earlyret_entry; }
 #ifdef HOTSWAP
-  static address    remove_activation_preserving_args_entry()   { return _remove_activation_preserving_args_entry; }
+  static address    remove_activation_preserving_args_entry()     { return _remove_activation_preserving_args_entry; }
+  static address*   remove_activation_preserving_args_entry_addr() { return &_remove_activation_preserving_args_entry; }
 #endif // HOTSWAP
 
   static address    remove_activation_entry()                   { return _remove_activation_entry; }

@@ -132,3 +132,28 @@ void G1HotCardCache::reset_card_counts(HeapRegion* hr) {
 void G1HotCardCache::reset_card_counts() {
   _card_counts.clear_all();
 }
+
+void G1HotCardCache::purge_uncommitted_or_free() {
+  assert(SafepointSynchronize::is_at_safepoint(), "Should be at a safepoint");
+  assert(Thread::current()->is_VM_thread(), "Current thread should be the VMthread");
+  if (!default_use_cache()) {
+    return;
+  }
+  assert(_hot_cache != NULL, "Logic");
+  G1SATBCardTableLoggingModRefBS* ct_bs = _g1h->g1_barrier_set();
+  size_t write_idx = 0;
+  for (size_t i = 0; i < _hot_cache_size; i++) {
+    jbyte* card_ptr = _hot_cache[i];
+    if (card_ptr == NULL) {
+      continue;
+    }
+    HeapWord* start = ct_bs->addr_for(card_ptr);
+    if (_g1h->is_in_committed(start) && !_g1h->heap_region_containing(start)->is_free()) {
+      _hot_cache[write_idx++] = card_ptr;
+    }
+  }
+  for (size_t i = write_idx; i < _hot_cache_size; i++) {
+    _hot_cache[i] = NULL;
+  }
+  _hot_cache_idx = write_idx;
+}

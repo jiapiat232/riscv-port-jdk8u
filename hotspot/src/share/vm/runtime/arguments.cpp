@@ -2498,6 +2498,12 @@ bool Arguments::check_vm_args_consistency() {
                                        "G1ConcRSLogCacheSize");
     status = status && verify_interval(StringDeduplicationAgeThreshold, 1, markOopDesc::max_age,
                                        "StringDeduplicationAgeThreshold");
+    if (g_isnan(G1PeriodicGCSystemLoadThreshold) || G1PeriodicGCSystemLoadThreshold < 0.0) {
+      jio_fprintf(defaultStream::error_stream(),
+                  "G1PeriodicGCSystemLoadThreshold (%f) must be >= 0.0\n",
+                  G1PeriodicGCSystemLoadThreshold);
+      status = false;
+    }
   }
   if (UseConcMarkSweepGC) {
     status = status && verify_min_value(CMSOldPLABNumRefills, 1, "CMSOldPLABNumRefills");
@@ -4323,10 +4329,11 @@ jint Arguments::adjust_after_os() {
     // platforms when UseNUMA is set to ON. NUMA-aware collectors
     // such as the parallel collector for Linux and Solaris will
     // interleave old gen and survivor spaces on top of NUMA
-    // allocation policy for the eden space.
-    // Non NUMA-aware collectors such as CMS, G1 and Serial-GC on
-    // all platforms and ParallelGC on Windows will interleave all
-    // of the heap spaces across NUMA nodes.
+    // allocation policy for the eden space. G1 (JEP 345) interleaves
+    // old/humongous and auxiliary spaces while binding young regions
+    // locally via G1NUMA. Non NUMA-aware collectors such as CMS and
+    // Serial-GC on all platforms and ParallelGC on Windows will
+    // interleave all of the heap spaces across NUMA nodes.
     if (FLAG_IS_DEFAULT(UseNUMAInterleaving)) {
       FLAG_SET_ERGO(bool, UseNUMAInterleaving, true);
     }

@@ -53,8 +53,13 @@ class NativeInstruction {
   friend bool is_NativeCallTrampolineStub_at(address);
  public:
   enum {
-    instruction_size = 4
+    instruction_size = 4,
+    compressed_instruction_size = 2
   };
+
+  static bool is_compressed_at(address addr) {
+    return ((*(uint16_t*)addr) & 0x3) != 0x3;
+  }
 
   juint encoding() const {
     return uint_at(0);
@@ -373,7 +378,11 @@ class NativeIllegalInstruction: public NativeInstruction {
 
 inline bool NativeInstruction::is_nop()         { return (uint_at(0) & 0xffffffff) == 0x00000013; }
 inline bool NativeInstruction::is_illegal()     { return (uint_at(0) & 0xffffffff) == NativeIllegalInstruction::instruction_code; }
-inline bool NativeInstruction::is_return()      { return (uint_at(0) & 0xffffffff) == 0x00008067; } // jalr zero, 0(ra)
+inline bool NativeInstruction::is_return() {
+  return *(uint16_t*)addr_at(0) == 0x8082 ||
+         (!is_compressed_at(addr_at(0)) &&
+          (((uint32_t)*((uint16_t*)addr_at(0) + 1) << 16) | *(uint16_t*)addr_at(0)) == 0x00008067);
+} // c.jr ra or jalr zero, 0(ra)
 inline bool NativeInstruction::is_cond_jump()   { return is_branch_at(addr_at(0)); }
 
 // Call trampoline stubs.

@@ -67,9 +67,15 @@ class G1RegionsLargerThanCommitSizeMapper : public G1RegionToSpaceMapper {
   }
 
   virtual void commit_regions(uint start_idx, size_t num_regions) {
-    bool zero_filled = _storage.commit((size_t)start_idx * _pages_per_region, num_regions * _pages_per_region);
+    const bool defer_pretouch = (_listener != NULL && _listener->needs_deferred_pretouch()) && AlwaysPreTouch;
+    bool zero_filled = _storage.commit((size_t)start_idx * _pages_per_region,
+                                       num_regions * _pages_per_region,
+                                       !defer_pretouch);
     _commit_map.set_range(start_idx, start_idx + num_regions);
     fire_on_commit(start_idx, num_regions, zero_filled);
+    if (defer_pretouch) {
+      _storage.pretouch((size_t)start_idx * _pages_per_region, num_regions * _pages_per_region);
+    }
   }
 
   virtual void uncommit_regions(uint start_idx, size_t num_regions) {
@@ -112,17 +118,21 @@ class G1RegionsSmallerThanCommitSizeMapper : public G1RegionToSpaceMapper {
   }
 
   virtual void commit_regions(uint start_idx, size_t num_regions) {
+    const bool defer_pretouch = (_listener != NULL && _listener->needs_deferred_pretouch()) && AlwaysPreTouch;
     for (uint i = start_idx; i < start_idx + num_regions; i++) {
       assert(!_commit_map.at(i), err_msg("Trying to commit storage at region %u that is already committed", i));
       size_t idx = region_idx_to_page_idx(i);
       uint old_refcount = _refcounts.get_by_index(idx);
       bool zero_filled = false;
       if (old_refcount == 0) {
-        zero_filled = _storage.commit(idx, 1);
+        zero_filled = _storage.commit(idx, 1, !defer_pretouch);
       }
       _refcounts.set_by_index(idx, old_refcount + 1);
       _commit_map.set_bit(i);
       fire_on_commit(i, 1, zero_filled);
+      if (old_refcount == 0 && defer_pretouch) {
+        _storage.pretouch(idx, 1);
+      }
     }
   }
 

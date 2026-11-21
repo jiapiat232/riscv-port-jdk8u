@@ -199,11 +199,14 @@ public:
         jump_to_card = hrrs->iter_claimed_next(_block_size);
       }
       if (current_card < jump_to_card) continue;
-      HeapWord* card_start = _g1h->bot_shared()->address_for_index(card_index);
+      HeapWord* card_start = _g1h->bot_shared()->address_for_index_raw(card_index);
 #if 0
       gclog_or_tty->print("Rem set iteration yielded card [" PTR_FORMAT ", " PTR_FORMAT ").\n",
                           card_start, card_start + CardTableModRefBS::card_size_in_words);
 #endif
+      if (!_g1h->is_in_committed(card_start)) {
+        continue;
+      }
 
       HeapRegion* card_region = _g1h->heap_region_containing(card_start);
       _cards++;
@@ -440,12 +443,12 @@ G1UpdateRSOrPushRefOopClosure(G1CollectedHeap* g1h,
 
 bool G1RemSet::refine_card(jbyte* card_ptr, uint worker_i,
                            bool check_for_refs_into_cset) {
-  assert(_g1->is_in_exact(_ct_bs->addr_for(card_ptr)),
-         err_msg("Card at " PTR_FORMAT " index " SIZE_FORMAT " representing heap at " PTR_FORMAT " (%u) must be in committed heap",
-                 p2i(card_ptr),
-                 _ct_bs->index_for(_ct_bs->addr_for(card_ptr)),
-                 _ct_bs->addr_for(card_ptr),
-                 _g1->addr_to_region(_ct_bs->addr_for(card_ptr))));
+  // Construct the region representing the card.
+  HeapWord* start = _ct_bs->addr_for(card_ptr);
+  if (!_g1->is_in_committed(start)) {
+    // Region may have been uncommitted after the card was logged/cached.
+    return false;
+  }
 
   // If the card is no longer dirty, nothing to do.
   if (*card_ptr != CardTableModRefBS::dirty_card_val()) {
@@ -454,8 +457,6 @@ bool G1RemSet::refine_card(jbyte* card_ptr, uint worker_i,
     return false;
   }
 
-  // Construct the region representing the card.
-  HeapWord* start = _ct_bs->addr_for(card_ptr);
   // And find the region containing it.
   HeapRegion* r = _g1->heap_region_containing(start);
 
@@ -509,6 +510,9 @@ bool G1RemSet::refine_card(jbyte* card_ptr, uint worker_i,
     }
 
     start = _ct_bs->addr_for(card_ptr);
+    if (!_g1->is_in_committed(start)) {
+      return false;
+    }
     r = _g1->heap_region_containing(start);
 
     // Checking whether the region we got back from the cache

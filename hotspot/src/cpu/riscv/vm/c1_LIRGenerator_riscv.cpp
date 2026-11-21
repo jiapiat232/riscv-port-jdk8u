@@ -771,22 +771,22 @@ void LIRGenerator::do_MathIntrinsic(Intrinsic* x) {
       address runtime_entry = NULL;
       switch (x->id()) {
         case vmIntrinsics::_dsin:
-          runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dsin);
+          runtime_entry = StubRoutines::riscv::dsin();
           break;
         case vmIntrinsics::_dcos:
-          runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dcos);
+          runtime_entry = StubRoutines::riscv::dcos();
           break;
         case vmIntrinsics::_dtan:
           runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dtan);
           break;
         case vmIntrinsics::_dlog:
-          runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dlog);
+          runtime_entry = StubRoutines::riscv::dlog();
           break;
         case vmIntrinsics::_dlog10:
           runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dlog10);
           break;
         case vmIntrinsics::_dexp:
-          runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dexp);
+          runtime_entry = StubRoutines::riscv::dexp();
           break;
         default:
           ShouldNotReachHere();
@@ -798,7 +798,7 @@ void LIRGenerator::do_MathIntrinsic(Intrinsic* x) {
     }
     case vmIntrinsics::_dpow: {
       assert(x->number_of_arguments() == 2, "wrong type");
-      address runtime_entry = CAST_FROM_FN_PTR(address, SharedRuntime::dpow);
+      address runtime_entry = StubRoutines::riscv::dpow();
       LIR_Opr result = call_runtime(x->argument_at(0), x->argument_at(1), runtime_entry, x->type(), NULL);
       set_result(x, result);
       break;
@@ -925,6 +925,62 @@ void LIRGenerator::do_update_CRC32(Intrinsic* x) {
       ShouldNotReachHere();
     }
   }
+}
+
+void LIRGenerator::do_update_Adler32(Intrinsic* x) {
+  assert(UseAdler32Intrinsics, "need Adler32 intrinsics support");
+  LIR_Opr result = rlock_result(x);
+  bool is_updateBytes = (x->id() == vmIntrinsics::_updateBytesAdler32);
+
+  LIRItem adler(x->argument_at(0), this);
+  LIRItem buf(x->argument_at(1), this);
+  LIRItem off(x->argument_at(2), this);
+  LIRItem len(x->argument_at(3), this);
+  buf.load_item();
+  off.load_nonconstant();
+
+  LIR_Opr index = off.result();
+  int offset = is_updateBytes ? arrayOopDesc::base_offset_in_bytes(T_BYTE) : 0;
+  if (off.result()->is_constant()) {
+    index = LIR_OprFact::illegalOpr;
+    offset += off.result()->as_jint();
+  }
+  LIR_Opr base_op = buf.result();
+
+  if (index->is_valid()) {
+    LIR_Opr tmp = new_register(T_LONG);
+    __ convert(Bytecodes::_i2l, index, tmp);
+    index = tmp;
+  }
+
+  if (offset) {
+    LIR_Opr tmp = new_pointer_register();
+    __ add(base_op, LIR_OprFact::intConst(offset), tmp);
+    base_op = tmp;
+    offset = 0;
+  }
+
+  LIR_Address* a = new LIR_Address(base_op,
+                                   index,
+                                   LIR_Address::times_1,
+                                   offset,
+                                   T_BYTE);
+  BasicTypeList signature(3);
+  signature.append(T_INT);
+  signature.append(T_ADDRESS);
+  signature.append(T_INT);
+  CallingConvention* cc = frame_map()->c_calling_convention(&signature);
+  const LIR_Opr result_reg = result_register_for(x->type());
+
+  LIR_Opr addr = new_register(T_ADDRESS);
+  __ leal(LIR_OprFact::address(a), addr);
+
+  adler.load_item_force(cc->at(0));
+  __ move(addr, cc->at(1));
+  len.load_item_force(cc->at(2));
+
+  __ call_runtime_leaf(StubRoutines::updateBytesAdler32(), getThreadTemp(), result_reg, cc->args());
+  __ move(result_reg, result);
 }
 
 // _i2l, _i2f, _i2d, _l2i, _l2f, _l2d, _f2i, _f2l, _f2d, _d2i, _d2l, _d2f
@@ -1186,7 +1242,14 @@ LIR_Opr LIRGenerator::getThreadPointer() {
   return FrameMap::as_pointer_opr(xthread);
 }
 
-void LIRGenerator::trace_block_entry(BlockBegin* block) { Unimplemented(); }
+void LIRGenerator::trace_block_entry(BlockBegin* block) {
+  BasicTypeList signature(1);
+  signature.append(T_INT);
+  CallingConvention* cc = frame_map()->c_calling_convention(&signature);
+  __ move(LIR_OprFact::intConst(block->block_id()), cc->at(0));
+  address func = CAST_FROM_FN_PTR(address, Runtime1::trace_block_entry);
+  __ call_runtime_leaf(func, getThreadTemp(), LIR_OprFact::illegalOpr, cc->args());
+}
 
 void LIRGenerator::volatile_field_store(LIR_Opr value, LIR_Address* address,
                                         CodeEmitInfo* info) {

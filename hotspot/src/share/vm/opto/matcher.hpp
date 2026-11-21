@@ -284,9 +284,13 @@ public:
   static const int max_vector_size_auto_vectorization(const BasicType bt) {
     return max_vector_size(bt);
   }
+#ifdef TARGET_ARCH_riscv
+  static const bool match_rule_supported_vector(int opcode, int vlen, BasicType bt);
+#else
   static const bool match_rule_supported_vector(int opcode, int vlen, BasicType bt) {
     return match_rule_supported(opcode) && vector_size_supported(bt, vlen);
   }
+#endif
   static const bool match_rule_supported_auto_vectorization(int opcode, int vlen, BasicType bt) {
     return match_rule_supported_vector(opcode, vlen, bt);
   }

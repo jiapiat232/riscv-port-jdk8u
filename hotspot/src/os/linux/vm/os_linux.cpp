@@ -2877,6 +2877,9 @@ void os::pd_free_memory(char *addr, size_t bytes, size_t alignment_hint) {
 }
 
 void os::numa_make_global(char *addr, size_t bytes) {
+  if (!Linux::is_numa_initialized()) {
+    return;
+  }
   Linux::numa_interleave_memory(addr, bytes);
 }
 
@@ -2885,6 +2888,9 @@ void os::numa_make_global(char *addr, size_t bytes) {
 #define USE_MPOL_PREFERRED 0
 
 void os::numa_make_local(char *addr, size_t bytes, int lgrp_hint) {
+  if (!Linux::is_numa_initialized()) {
+    return;
+  }
   // To make NUMA and large pages more robust when both enabled, we need to ease
   // the requirements on where the memory should be allocated. MPOL_BIND is the
   // default policy and it will force memory to be allocated on the specified
@@ -2899,9 +2905,13 @@ void os::numa_make_local(char *addr, size_t bytes, int lgrp_hint) {
 bool os::numa_topology_changed()   { return false; }
 
 size_t os::numa_get_groups_num() {
+  if (!Linux::is_numa_initialized()) {
+    return 1;
+  }
   // Return just the number of nodes in which it's possible to allocate memory
   // (in numa terminology, configured nodes).
-  return Linux::numa_num_configured_nodes();
+  int nodes = Linux::numa_num_configured_nodes();
+  return nodes > 0 ? (size_t)nodes : 1;
 }
 
 int os::numa_get_group_id() {
@@ -2915,14 +2925,38 @@ int os::numa_get_group_id() {
   return 0;
 }
 
+#if (defined(AARCH64) || defined(RISCV)) && !defined(SYS_move_pages)
+# define SYS_move_pages 239
+#endif
+
+int os::numa_get_group_id(void* addr) {
+  if (addr == NULL || !Linux::is_numa_initialized()) {
+    return -1;
+  }
+  void* page_addr = (void*)align_ptr_down(addr, os::vm_page_size());
+  int node_id = -1;
+  int res = -1;
+  if (Linux::has_numa_move_pages()) {
+    res = Linux::numa_move_pages(0, 1, &page_addr, NULL, &node_id, 0);
+  }
+#ifdef SYS_move_pages
+  else {
+    res = (int)::syscall(SYS_move_pages, 0, 1UL, &page_addr, NULL, &node_id, 0);
+  }
+#endif
+  if (res == 0 && node_id >= 0) {
+    return node_id;
+  }
+  return -1;
+}
+
 int os::Linux::get_existing_num_nodes() {
-  size_t node;
-  size_t highest_node_number = Linux::numa_max_node();
+  int highest_node_number = Linux::numa_max_node();
   int num_nodes = 0;
 
   // Get the total number of nodes in the system including nodes without memory.
-  for (node = 0; node <= highest_node_number; node++) {
-    if (isnode_in_existing_nodes(node)) {
+  for (int node = 0; node <= highest_node_number; node++) {
+    if (isnode_in_existing_nodes((unsigned int)node)) {
       num_nodes++;
     }
   }
@@ -2930,16 +2964,27 @@ int os::Linux::get_existing_num_nodes() {
 }
 
 size_t os::numa_get_leaf_groups(int *ids, size_t size) {
-  size_t highest_node_number = Linux::numa_max_node();
+  if (size == 0 || ids == NULL) {
+    return 0;
+  }
+  if (!Linux::is_numa_initialized()) {
+    ids[0] = 0;
+    return 1;
+  }
+  int highest_node_number = Linux::numa_max_node();
   size_t i = 0;
 
   // Map all node ids in which is possible to allocate memory. Also nodes are
   // not always consecutively available, i.e. available from 0 to the highest
   // node number.
-  for (size_t node = 0; node <= highest_node_number; node++) {
-    if (Linux::isnode_in_configured_nodes(node)) {
+  for (int node = 0; node <= highest_node_number && i < size; node++) {
+    if (Linux::isnode_in_configured_nodes((unsigned int)node)) {
       ids[i++] = node;
     }
+  }
+  if (i == 0) {
+    ids[0] = 0;
+    return 1;
   }
   return i;
 }
@@ -2967,9 +3012,9 @@ int os::Linux::sched_getcpu_syscall(void) {
   typedef long (*vgetcpu_t)(unsigned int *cpu, unsigned int *node, unsigned long *tcache);
   vgetcpu_t vgetcpu = (vgetcpu_t)VSYSCALL_ADDR(__NR_vgetcpu);
   retval = vgetcpu(&cpu, NULL, NULL);
-#elif defined(IA32) || defined(AARCH64)
+#elif defined(IA32) || defined(AARCH64) || defined(RISCV)
 # ifndef SYS_getcpu
-#  define SYS_getcpu AARCH64_ONLY(168) IA32_ONLY(318)
+#  define SYS_getcpu AARCH64_ONLY(168) IA32_ONLY(318) RISCV_ONLY(168)
 # endif
   retval = syscall(SYS_getcpu, &cpu, NULL, NULL);
 #endif
@@ -2999,6 +3044,8 @@ void* os::Linux::libnuma_v2_dlsym(void* handle, const char* name) {
 }
 
 bool os::Linux::libnuma_init() {
+  set_numa_initialized(false);
+
   // sched_getcpu() should be in libc.
   set_sched_getcpu(CAST_TO_FN_PTR(sched_getcpu_func_t,
                                   dlsym(RTLD_DEFAULT, "sched_getcpu")));
@@ -3030,6 +3077,11 @@ bool os::Linux::libnuma_init() {
                                                libnuma_dlsym(handle, "numa_bitmask_isbitset")));
       set_numa_distance(CAST_TO_FN_PTR(numa_distance_func_t,
                                        libnuma_dlsym(handle, "numa_distance")));
+      void* move_pages_sym = libnuma_v2_dlsym(handle, "numa_move_pages");
+      if (move_pages_sym == NULL) {
+        move_pages_sym = libnuma_dlsym(handle, "numa_move_pages");
+      }
+      set_numa_move_pages(CAST_TO_FN_PTR(numa_move_pages_func_t, move_pages_sym));
 
       if (numa_available() != -1) {
         set_numa_all_nodes((unsigned long*)libnuma_dlsym(handle, "numa_all_nodes"));
@@ -3041,8 +3093,25 @@ bool os::Linux::libnuma_init() {
         // Create a cpu -> node mapping
         _cpu_to_node = new (ResourceObj::C_HEAP, mtInternal) GrowableArray<int>(0, true);
         rebuild_cpu_to_node_map();
+        set_numa_initialized(true);
         return true;
       }
+
+      set_numa_node_to_cpus(NULL);
+      set_numa_max_node(NULL);
+      set_numa_num_configured_nodes(NULL);
+      set_numa_available(NULL);
+      set_numa_tonode_memory(NULL);
+      set_numa_interleave_memory(NULL);
+      set_numa_interleave_memory_v2(NULL);
+      set_numa_set_bind_policy(NULL);
+      set_numa_bitmask_isbitset(NULL);
+      set_numa_distance(NULL);
+      set_numa_move_pages(NULL);
+      set_numa_all_nodes(NULL);
+      set_numa_all_nodes_ptr(NULL);
+      set_numa_nodes_ptr(NULL);
+      ::dlclose(handle);
     }
   }
   return false;
@@ -3085,6 +3154,7 @@ void os::Linux::rebuild_cpu_to_node_map() {
   int closest_distance = INT_MAX;
   int closest_node = 0;
   unsigned long *cpu_map = NEW_C_HEAP_ARRAY(unsigned long, cpu_map_size, mtInternal);
+  ::memset(cpu_map, 0, cpu_map_size * sizeof(unsigned long));
   for (size_t i = 0; i < node_num; i++) {
     // Check if node is configured (not a memory-less node). If it is not, find
     // the closest configured node.
@@ -3116,8 +3186,9 @@ void os::Linux::rebuild_cpu_to_node_map() {
       for (size_t j = 0; j < cpu_map_valid_size; j++) {
         if (cpu_map[j] != 0) {
           for (size_t k = 0; k < BitsPerCLong; k++) {
-            if (cpu_map[j] & (1UL << k)) {
-              cpu_to_node()->at_put(j * BitsPerCLong + k, closest_node);
+            size_t cpu_id = j * BitsPerCLong + k;
+            if (cpu_id < cpu_num && (cpu_map[j] & (1UL << k))) {
+              cpu_to_node()->at_put((int)cpu_id, closest_node);
             }
           }
         }
@@ -3136,6 +3207,7 @@ int os::Linux::get_node_by_cpu(int cpu_id) {
 
 GrowableArray<int>* os::Linux::_cpu_to_node;
 GrowableArray<int>* os::Linux::_nindex_to_node;
+bool os::Linux::_numa_initialized = false;
 os::Linux::sched_getcpu_func_t os::Linux::_sched_getcpu;
 os::Linux::numa_node_to_cpus_func_t os::Linux::_numa_node_to_cpus;
 os::Linux::numa_max_node_func_t os::Linux::_numa_max_node;
@@ -3147,11 +3219,19 @@ os::Linux::numa_interleave_memory_v2_func_t os::Linux::_numa_interleave_memory_v
 os::Linux::numa_set_bind_policy_func_t os::Linux::_numa_set_bind_policy;
 os::Linux::numa_bitmask_isbitset_func_t os::Linux::_numa_bitmask_isbitset;
 os::Linux::numa_distance_func_t os::Linux::_numa_distance;
+os::Linux::numa_move_pages_func_t os::Linux::_numa_move_pages = NULL;
 unsigned long* os::Linux::_numa_all_nodes;
 struct bitmask* os::Linux::_numa_all_nodes_ptr;
 struct bitmask* os::Linux::_numa_nodes_ptr;
 
+#ifndef MADV_DONTNEED
+#define MADV_DONTNEED 4
+#endif
+
 bool os::pd_uncommit_memory(char* addr, size_t size) {
+  if (!UseHugeTLBFS && !UseSHM) {
+    ::madvise(addr, size, MADV_DONTNEED);
+  }
   uintptr_t res = (uintptr_t) ::mmap(addr, size, PROT_NONE,
                 MAP_PRIVATE|MAP_FIXED|MAP_NORESERVE|MAP_ANONYMOUS, -1, 0);
   return res  != (uintptr_t) MAP_FAILED;
@@ -5202,13 +5282,15 @@ jint os::init_2(void)
           Linux::is_floating_stack() ? "floating stack" : "fixed stack");
   }
 
-  if (UseNUMA) {
-    if (!Linux::libnuma_init()) {
-      UseNUMA = false;
-    } else {
-      if ((Linux::numa_max_node() < 1)) {
-        // There's only one node(they start from 0), disable NUMA.
+  if (UseNUMA || UseNUMAInterleaving) {
+    bool numa_ok = Linux::libnuma_init();
+    bool multi_node = numa_ok && (Linux::numa_max_node() >= 1);
+    if (!multi_node) {
+      if (UseNUMA && !ForceNUMA) {
         UseNUMA = false;
+      }
+      if (UseNUMAInterleaving && !ForceNUMA) {
+        UseNUMAInterleaving = false;
       }
     }
     // With SHM and HugeTLBFS large pages we cannot uncommit a page, so there's no way
@@ -5229,9 +5311,6 @@ jint os::init_2(void)
           UseAdaptiveNUMAChunkSizing = false;
         }
       }
-    }
-    if (!UseNUMA && ForceNUMA) {
-      UseNUMA = true;
     }
   }
 

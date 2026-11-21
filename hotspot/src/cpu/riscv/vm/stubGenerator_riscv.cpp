@@ -545,6 +545,50 @@ class StubGenerator: public StubCodeGenerator {
     StubCodeMark mark(this, "StubRoutines", "zero_blocks");
     address start = __ pc();
 
+    if (UseZicboz) {
+      Label align_loop, aligned_check, cbo_loop, sd_fallback;
+      int block_bytes = (int)CacheLineSize;
+      int block_words = block_bytes / wordSize;
+
+      __ andi(t0, base, block_bytes - 1);
+      __ beqz(t0, aligned_check);
+
+      // t1 = words needed to reach next CacheLineSize boundary (1 <= t1 < block_words)
+      __ li(t1, block_bytes);
+      __ sub(t1, t1, t0);
+      __ srli(t1, t1, LogBytesPerWord);
+
+      // Fallback to sd loop unless at least one full cache block remains after alignment
+      __ addi(t0, t1, block_words);
+      __ bltu(cnt, t0, sd_fallback);
+
+      __ sub(cnt, cnt, t1);
+      __ bind(align_loop);
+      __ sd(zr, Address(base, 0));
+      __ addi(base, base, wordSize);
+      __ addi(t1, t1, -1);
+      __ bnez(t1, align_loop);
+
+      __ bind(aligned_check);
+      __ li(t0, block_words);
+      __ bltu(cnt, t0, sd_fallback);
+
+      __ sub(cnt, cnt, t0);
+      __ bind(cbo_loop);
+      __ cbo_zero(base);
+      if (block_bytes <= 1024) {
+        __ addi(base, base, block_bytes);
+      } else {
+        __ addi(base, base, block_bytes / 2);
+        __ addi(base, base, block_bytes / 2);
+      }
+      __ sub(cnt, cnt, t0);
+      __ bgez(cnt, cbo_loop);
+      __ add(cnt, cnt, t0);
+
+      __ bind(sd_fallback);
+    }
+
     {
       // Clear the remaining blocks.
       Label loop;
@@ -3588,6 +3632,1297 @@ class StubGenerator: public StubCodeGenerator {
   }
 
   // -------------------------------------------------------------
+  // Transcendental Math Stubs (dsin, dcos, dlog, dexp, dpow)
+  // LP64D C ABI: args in fa0[, fa1], return in fa0; only caller-saved regs used.
+  // -------------------------------------------------------------
+  enum MathConstIndex {
+    MC_ONE = 0,
+    MC_TWO = 1,
+    MC_HALF = 2,
+    MC_NEG_HALF = 3,
+    MC_TWO54 = 4,
+    MC_64 = 5,
+    MC_INV64 = 6,
+    MC_LN2_HI = 7,
+    MC_LN2_LO = 8,
+    MC_LN2_64_HI = 9,
+    MC_LN2_64_LO = 10,
+    MC_INVLN2_64 = 11,
+    MC_INVLN2_HI = 12,
+    MC_INVLN2_LO = 13,
+    MC_PIO2_1 = 14,
+    MC_PIO2_2 = 15,
+    MC_PIO2_3 = 16,
+    MC_PIO2_4 = 17,
+    MC_INV_PIO2 = 18,
+    MC_L1 = 19,
+    MC_E2 = 26,
+    MC_P2_1 = 32,
+    MC_PLN_3 = 38,
+    MC_S1 = 46,
+    MC_C1 = 52,
+    MC_1024 = 58,
+    MC_NEG1075 = 59
+  };
+
+  void emit_two_sum(FloatRegister s, FloatRegister err,
+                    FloatRegister a, FloatRegister b,
+                    FloatRegister tmp1, FloatRegister tmp2) {
+    assert_different_registers(s, err, a, b, tmp1, tmp2);
+    __ fadd_d(s, a, b);
+    __ fsub_d(tmp1, s, a);
+    __ fsub_d(tmp2, s, tmp1);
+    __ fsub_d(tmp2, a, tmp2);
+    __ fsub_d(err, b, tmp1);
+    __ fadd_d(err, err, tmp2);
+  }
+
+  void emit_scale_pow2(FloatRegister val, Register k_reg) {
+    assert_different_registers(k_reg, t0, t1);
+    Label two_step, pos_k, done;
+    __ addi(t0, k_reg, 1021);
+    __ li(t1, 2043);
+    __ bgtu(t0, t1, two_step);
+
+    __ addi(t0, k_reg, 1023);
+    __ slli(t0, t0, 52);
+    __ fmv_d_x(ft0, t0);
+    __ fmul_d(val, val, ft0);
+    __ j(done);
+
+    __ bind(two_step);
+    __ li(t0, 512);
+    __ bgez(k_reg, pos_k);
+    __ li(t0, -512);
+    __ bind(pos_k);
+    __ sub(t1, k_reg, t0);
+    __ addi(t0, t0, 1023);
+    __ slli(t0, t0, 52);
+    __ fmv_d_x(ft0, t0);
+    __ addi(t1, t1, 1023);
+    __ slli(t1, t1, 52);
+    __ fmv_d_x(ft1, t1);
+    __ fmul_d(val, val, ft0);
+    __ fmul_d(val, val, ft1);
+
+    __ bind(done);
+  }
+
+  void emit_kernel_sin(FloatRegister x, FloatRegister y, FloatRegister res, Register consts) {
+    __ fmul_d(ft0, x, x);                               // z = x * x
+    __ fmul_d(ft1, ft0, x);                             // v = z * x
+    __ fld(ft2, Address(consts, (MC_S1 + 5) * 8));      // S6
+    for (int i = 4; i >= 1; i--) {
+      __ fld(ft3, Address(consts, (MC_S1 + i) * 8));
+      __ fmadd_d(ft2, ft0, ft2, ft3);
+    }
+    __ fld(ft3, Address(consts, MC_HALF * 8));
+    __ fmul_d(ft3, ft3, y);                             // 0.5 * y
+    __ fnmsub_d(ft3, ft1, ft2, ft3);                    // 0.5 * y - v * r
+    __ fmul_d(ft3, ft0, ft3);                           // z * (0.5 * y - v * r)
+    __ fsub_d(ft3, ft3, y);                             // - y
+    __ fld(ft4, Address(consts, MC_S1 * 8));
+    __ fnmsub_d(ft3, ft1, ft4, ft3);                    // - v * S1
+    __ fsub_d(res, x, ft3);
+  }
+
+  void emit_kernel_cos(FloatRegister x, FloatRegister y, FloatRegister res, Register consts) {
+    __ fmul_d(ft0, x, x);                               // z = x * x
+    __ fld(ft1, Address(consts, (MC_C1 + 5) * 8));      // C6
+    for (int i = 4; i >= 0; i--) {
+      __ fld(ft2, Address(consts, (MC_C1 + i) * 8));
+      __ fmadd_d(ft1, ft0, ft1, ft2);
+    }
+    __ fmul_d(ft2, ft0, ft0);                           // z * z
+    __ fmul_d(ft1, ft2, ft1);                           // r
+    __ fld(ft2, Address(consts, MC_HALF * 8));
+    __ fmul_d(ft2, ft2, ft0);                           // hz = 0.5 * z
+    __ fld(ft3, Address(consts, MC_ONE * 8));           // 1.0
+    __ fsub_d(ft4, ft3, ft2);                           // w = 1.0 - hz
+    __ fsub_d(ft3, ft3, ft4);                           // 1.0 - w
+    __ fsub_d(ft3, ft3, ft2);                           // (1.0 - w) - hz
+    __ fnmsub_d(ft5, x, y, ft1);                        // r - x * y
+    __ fadd_d(ft3, ft3, ft5);
+    __ fadd_d(res, ft4, ft3);
+  }
+
+  address generate_dlog() {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "dlog");
+    address start = __ pc();
+
+    Label ret_neg_inf, ret_nan, ret_inf_or_nan, ret_zero, normal, in_range, compute;
+
+    __ fmv_x_d(t0, fa0);
+    __ slli(t1, t0, 1);
+    __ beqz(t1, ret_neg_inf);
+    __ bltz(t0, ret_nan);
+    __ li(t2, (int64_t)0x7ff0000000000000ULL);
+    __ bgeu(t0, t2, ret_inf_or_nan);
+
+    __ movptr(t3, (intptr_t)StubRoutines::riscv::math_consts_addr());
+    __ mv(t4, zr); // k = 0
+    __ li(t1, (int64_t)0x0010000000000000ULL);
+    __ bgeu(t0, t1, normal);
+
+    __ fld(ft0, Address(t3, MC_TWO54 * 8));
+    __ fmul_d(fa0, fa0, ft0);
+    __ fmv_x_d(t0, fa0);
+    __ addi(t4, t4, -54);
+
+    __ bind(normal);
+    __ srli(t1, t0, 52);
+    __ addi(t1, t1, -1023);
+    __ add(t4, t4, t1);
+    __ slli(t1, t0, 12);
+    __ srli(t1, t1, 12);
+    __ li(t2, (int64_t)0x3ff0000000000000ULL);
+    __ orr(t0, t1, t2);
+    __ li(t2, (int64_t)0x0006a09e667f3bcdULL);
+    __ bleu(t1, t2, in_range);
+    __ li(t2, (int64_t)0x0010000000000000ULL);
+    __ sub(t0, t0, t2);
+    __ addi(t4, t4, 1);
+
+    __ bind(in_range);
+    __ fmv_d_x(ft0, t0);
+    __ fld(ft1, Address(t3, MC_ONE * 8));
+    __ fsub_d(fa1, ft0, ft1); // f = m - 1.0
+    __ bnez(t4, compute);
+    __ fmv_x_d(t1, fa1);
+    __ beqz(t1, ret_zero);
+
+    __ bind(compute);
+    __ fld(ft2, Address(t3, MC_TWO * 8));
+    __ fadd_d(ft0, ft2, fa1);
+    __ fdiv_d(fa2, fa1, ft0); // s = f / (2.0 + f)
+    __ fmul_d(fa3, fa2, fa2); // z = s * s
+
+    __ fld(fa4, Address(t3, (MC_L1 + 6) * 8));
+    for (int i = 5; i >= 0; i--) {
+      __ fld(ft0, Address(t3, (MC_L1 + i) * 8));
+      __ fmadd_d(fa4, fa3, fa4, ft0);
+    }
+    __ fmul_d(fa4, fa3, fa4); // R(z)
+
+    __ fmul_d(ft0, fa1, fa1); // f2_hi
+    __ fmsub_d(ft1, fa1, fa1, ft0); // f2_lo
+    __ fld(ft2, Address(t3, MC_HALF * 8));
+    __ fmul_d(ft0, ft0, ft2); // hfsq_hi
+    __ fmul_d(ft1, ft1, ft2); // hfsq_lo
+
+    __ fcvt_d_l(ft3, t4); // fk
+    __ fld(ft4, Address(t3, MC_LN2_HI * 8));
+    __ fld(ft5, Address(t3, MC_LN2_LO * 8));
+    __ fmul_d(ft6, ft3, ft4);                       // fk_ln2_hi = RN(fk * ln2_hi)
+    __ fmsub_d(ft4, ft3, ft4, ft6);                 // fk_ln2_err = fk * ln2_hi - fk_ln2_hi (exact)
+    __ fmadd_d(ft7, ft3, ft5, ft4);                 // fk_ln2_lo = fk * ln2_lo + fk_ln2_err
+
+    __ fneg_d(ft2, ft0);                            // -hfsq_hi (preserve ft0 = hfsq_hi)
+    emit_two_sum(fa5, fa6, fa1, ft2, ft3, ft4);     // f_hi + f_lo = f - hfsq_hi
+    emit_two_sum(ft8, ft9, ft6, fa5, ft3, ft4);     // ft8 + ft9 = fk_ln2_hi + f_hi
+
+    __ fadd_d(ft3, ft0, ft1);                       // hfsq_hi + hfsq_lo
+    __ fadd_d(ft3, ft3, fa4);                       // hfsq_hi + hfsq_lo + R
+    __ fmadd_d(ft3, fa2, ft3, ft7);                 // s*(hfsq_hi + hfsq_lo + R) + fk_ln2_lo
+    __ fsub_d(ft4, fa6, ft1);                       // f_lo - hfsq_lo
+    __ fadd_d(ft3, ft3, ft4);                       // f_lo - hfsq_lo + s*(hfsq_hi + hfsq_lo + R) + fk_ln2_lo
+    __ fadd_d(ft9, ft9, ft3);
+    __ fadd_d(fa0, ft8, ft9);
+    __ ret();
+
+    __ bind(ret_neg_inf);
+    __ li(t0, (int64_t)0xfff0000000000000ULL);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_nan);
+    __ li(t0, (int64_t)0x7ff8000000000000ULL);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_inf_or_nan);
+    __ fadd_d(fa0, fa0, fa0);
+    __ ret();
+
+    __ bind(ret_zero);
+    __ fmv_d_x(fa0, zr);
+    __ ret();
+
+    return start;
+  }
+
+  address generate_dexp() {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "dexp");
+    address start = __ pc();
+
+    Label check_bounds, ret_inf, ret_zero, ret_tiny, ret_nan_self, check_neg_bound, check_tiny;
+
+    __ fmv_x_d(t0, fa0);
+    __ slli(t1, t0, 1);
+    __ srli(t1, t1, 1); // abs_u
+    __ li(t2, (int64_t)0x7ff0000000000000ULL);
+    __ bltu(t1, t2, check_bounds);
+    __ bne(t1, t2, ret_nan_self);
+    __ bltz(t0, ret_zero); // -Inf -> +0.0
+    __ ret();              // +Inf -> +Inf
+
+    __ bind(ret_nan_self);
+    __ fadd_d(fa0, fa0, fa0);
+    __ ret();
+
+    __ bind(check_bounds);
+    __ bltz(t0, check_neg_bound);
+    __ li(t2, (int64_t)0x40862e42fefa39efULL);
+    __ bgtu(t0, t2, ret_inf);
+    __ j(check_tiny);
+
+    __ bind(check_neg_bound);
+    __ li(t2, (int64_t)0x40874910d52d3052ULL);
+    __ bgeu(t1, t2, ret_zero);
+
+    __ bind(check_tiny);
+    __ movptr(t3, (intptr_t)StubRoutines::riscv::math_consts_addr());
+    __ li(t2, (int64_t)0x3c90000000000000ULL);
+    __ bltu(t1, t2, ret_tiny);
+
+    __ fld(ft0, Address(t3, MC_INVLN2_64 * 8));
+    __ fmul_d(ft1, fa0, ft0);
+    __ fcvt_l_d(t4, ft1, Assembler::rne);
+    __ fcvt_d_l(ft0, t4);
+
+    __ fld(ft1, Address(t3, MC_LN2_64_HI * 8));
+    __ fld(ft2, Address(t3, MC_LN2_64_LO * 8));
+    __ fnmsub_d(ft3, ft0, ft1, fa0); // r_hi = x - fn * ln2_64_hi
+    __ fmul_d(ft4, ft0, ft2);        // r_lo = fn * ln2_64_lo
+    __ fsub_d(fa1, ft3, ft4);        // r
+
+    __ andi(t0, t4, 63);             // j
+    __ srai(t5, t4, 6);              // k
+    __ movptr(t1, (intptr_t)StubRoutines::riscv::math_exp2_table_addr());
+    __ slli(t0, t0, 4);
+    __ add(t1, t1, t0);
+    __ fld(fa2, Address(t1, 0));     // T_hi
+    __ fld(fa3, Address(t1, 8));     // T_lo
+
+    __ fld(ft0, Address(t3, (MC_E2 + 5) * 8)); // E7
+    for (int i = 4; i >= 0; i--) {
+      __ fld(ft1, Address(t3, (MC_E2 + i) * 8));
+      __ fmadd_d(ft0, fa1, ft0, ft1);
+    }
+    __ fld(ft1, Address(t3, MC_ONE * 8));
+    __ fmadd_d(ft0, fa1, ft0, ft1);
+    __ fmul_d(ft0, fa1, ft0);        // p(r)
+
+    __ fmadd_d(ft1, fa2, ft0, fa3);  // T_lo + T_hi * p(r)
+    __ fadd_d(fa0, fa2, ft1);
+    emit_scale_pow2(fa0, t5);
+    __ ret();
+
+    __ bind(ret_inf);
+    __ li(t0, (int64_t)0x7ff0000000000000ULL);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_zero);
+    __ fmv_d_x(fa0, zr);
+    __ ret();
+
+    __ bind(ret_tiny);
+    __ fld(ft0, Address(t3, MC_ONE * 8));
+    __ fadd_d(fa0, ft0, fa0);
+    __ ret();
+
+    return start;
+  }
+
+  address generate_dpow() {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "dpow");
+    address start = __ pc();
+
+    Label ret_one, ret_nan_add, ret_qnan, ret_inf_or_zero, ret_signed_res;
+    Label not_y_inf, not_y_one, yisint_done, check_x_inf, check_x_one, check_x_neg;
+    Label strip_x_sign, check_extreme_y, check_y_half, normal_x, compute_pow;
+    Label ret_inf_s, ret_zero_s;
+
+    __ fmv_x_d(t0, fa0); // ux
+    __ fmv_x_d(t1, fa1); // uy
+
+    // 1. y == +-0.0 -> 1.0
+    __ slli(t2, t1, 1);
+    __ beqz(t2, ret_one);
+
+    // 2. NaN(x) || NaN(y) -> fa0 + fa1
+    __ slli(t2, t0, 1);
+    __ srli(t2, t2, 1); // abs_x
+    __ slli(t3, t1, 1);
+    __ srli(t3, t3, 1); // abs_y
+    __ li(t4, (int64_t)0x7ff0000000000000ULL);
+    __ bgtu(t2, t4, ret_nan_add);
+    __ bgtu(t3, t4, ret_nan_add);
+
+    // 3. y == +-Inf
+    __ li(t5, (int64_t)0x3ff0000000000000ULL); // 1.0
+    __ bne(t3, t4, not_y_inf);
+    __ beq(t2, t5, ret_qnan); // pow(+-1.0, +-Inf) == NaN
+    __ sltu(a0, t5, t2);      // |x| > 1
+    __ srli(a1, t1, 63);      // y < 0
+    __ xorr(a0, a0, a1);
+    __ mv(a3, zr);            // s_mask = 0
+    __ j(ret_inf_or_zero);
+
+    __ bind(not_y_inf);
+    // 4. Fast paths for y == 1.0, -1.0, 2.0
+    __ bne(t1, t5, not_y_one);
+    __ ret();
+    __ bind(not_y_one);
+
+    Label not_y_neg_one, not_y_two;
+    __ li(a0, (int64_t)0xbff0000000000000ULL);
+    __ bne(t1, a0, not_y_neg_one);
+    __ fmv_d_x(ft0, t5);
+    __ fdiv_d(fa0, ft0, fa0);
+    __ ret();
+    __ bind(not_y_neg_one);
+
+    __ li(a0, (int64_t)0x4000000000000000ULL);
+    __ bne(t1, a0, not_y_two);
+    __ fmul_d(fa0, fa0, fa0);
+    __ ret();
+    __ bind(not_y_two);
+
+    // 5. Compute yisint in a2: 0 = not int, 1 = odd int, 2 = even int
+    __ srli(a0, t3, 52);
+    __ li(a1, 1023 + 53);
+    __ li(a2, 2);
+    __ bge(a0, a1, yisint_done);
+    __ li(a1, 1023);
+    __ mv(a2, zr);
+    __ blt(a0, a1, yisint_done);
+    __ sub(a0, a0, a1);
+    __ li(a1, 52);
+    __ sub(a0, a1, a0);       // shift = 52 - (exp_y - 1023)
+    __ slli(a1, t3, 12);
+    __ srli(a1, a1, 12);
+    __ li(a3, (int64_t)0x0010000000000000ULL);
+    __ orr(a1, a1, a3);       // mant_y
+    __ srl(a3, a1, a0);       // j = mant_y >> shift
+    __ sll(a4, a3, a0);
+    __ bne(a4, a1, yisint_done);
+    __ andi(a3, a3, 1);
+    __ li(a2, 2);
+    __ sub(a2, a2, a3);
+    __ bind(yisint_done);
+
+    // 6. x == +-0.0
+    __ bnez(t2, check_x_inf);
+    __ srli(a0, t1, 63);      // 1 if y < 0 -> +Inf, else +0.0
+    __ mv(a3, zr);
+    __ beqz(t0, ret_inf_or_zero); // +0.0
+    __ li(a4, 1);
+    __ bne(a2, a4, ret_inf_or_zero);
+    __ li(a3, 1);
+    __ slli(a3, a3, 63);
+    __ j(ret_inf_or_zero);
+
+    __ bind(check_x_inf);
+    // 7. x == +-Inf
+    __ bne(t2, t4, check_x_one);
+    __ srli(a0, t1, 63);
+    __ xori(a0, a0, 1);       // 1 if y > 0 -> +Inf, else +0.0
+    __ mv(a3, zr);
+    __ bgez(t0, ret_inf_or_zero);
+    __ li(a4, 1);
+    __ bne(a2, a4, ret_inf_or_zero);
+    __ li(a3, 1);
+    __ slli(a3, a3, 63);
+    __ j(ret_inf_or_zero);
+
+    __ bind(check_x_one);
+    // 8. x == +1.0 / -1.0
+    __ beq(t0, t5, ret_one);
+    __ li(a0, (int64_t)0xbff0000000000000ULL);
+    __ bne(t0, a0, check_x_neg);
+    __ beqz(a2, ret_qnan);
+    __ li(a4, 1);
+    __ bne(a2, a4, ret_one);
+    __ fmv_d_x(fa0, a0); // -1.0
+    __ ret();
+
+    // 9. Remaining x < 0
+    __ bind(check_x_neg);
+    __ mv(a3, zr); // s_mask = 0
+    __ bgez(t0, check_extreme_y);
+    __ beqz(a2, ret_qnan);
+    __ li(a4, 1);
+    __ bne(a2, a4, strip_x_sign);
+    __ li(a3, 1);
+    __ slli(a3, a3, 63);
+    __ bind(strip_x_sign);
+    __ mv(t0, t2);
+    __ fmv_d_x(fa0, t0);
+
+    // 10. |y| >= 2^64
+    __ bind(check_extreme_y);
+    __ li(a0, (int64_t)0x43f0000000000000ULL);
+    __ bltu(t3, a0, check_y_half);
+    __ sltu(a0, t5, t2);
+    __ srli(a1, t1, 63);
+    __ xorr(a0, a0, a1);
+    __ j(ret_inf_or_zero);
+
+    __ bind(check_y_half);
+    // 11. y == 0.5 (x > 0 guaranteed)
+    __ li(a0, (int64_t)0x3fe0000000000000ULL);
+    __ bne(t1, a0, compute_pow);
+    __ fsqrt_d(fa0, fa0);
+    __ ret();
+
+    // 12. Normal path (x > 0, 0 < |y| < 2^64, s_mask in a3)
+    __ bind(compute_pow);
+    __ movptr(t3, (intptr_t)StubRoutines::riscv::math_consts_addr());
+    __ mv(t4, zr); // n = 0
+    __ li(t1, (int64_t)0x0010000000000000ULL);
+    __ bgeu(t0, t1, normal_x);
+    __ fld(ft0, Address(t3, MC_TWO54 * 8));
+    __ fmul_d(fa0, fa0, ft0);
+    __ fmv_x_d(t0, fa0);
+    __ addi(t4, t4, -54);
+
+    __ bind(normal_x);
+    __ srli(t1, t0, 52);
+    __ addi(t1, t1, -1023);
+    __ add(t4, t4, t1);       // n
+    __ slli(t1, t0, 12);
+    __ srli(t1, t1, 12);      // mant
+    __ orr(t0, t1, t5);       // m_bits
+    __ fmv_d_x(fa0, t0);      // m in [1, 2)
+
+    // idx = (mant + 0x0000200000000000) >> 46
+    __ li(t2, (int64_t)0x0000200000000000ULL);
+    __ add(t1, t1, t2);
+    __ srli(t1, t1, 46);      // idx (0..64)
+    __ movptr(t2, (intptr_t)StubRoutines::riscv::math_log2_table_addr());
+    __ slli(a0, t1, 3);
+    __ slli(t1, t1, 4);
+    __ add(t1, t1, a0);       // idx * 24
+    __ add(t2, t2, t1);
+    __ fld(ft0, Address(t2, 0));  // r_i
+    __ fld(ft8, Address(t2, 8));  // L_hi
+    __ fld(ft9, Address(t2, 16)); // L_lo
+
+    // m_hi = m_bits & ~0x7ffffff, m_lo = m - m_hi
+    __ srli(t1, t0, 27);
+    __ slli(t1, t1, 27);
+    __ fmv_d_x(fa2, t1);      // m_hi
+    __ fsub_d(fa3, fa0, fa2); // m_lo
+
+    __ fld(ft1, Address(t3, MC_ONE * 8));
+    __ fmsub_d(ft2, fa2, ft0, ft1); // u_hi = m_hi * r_i - 1.0
+    __ fmul_d(ft3, fa3, ft0);       // u_lo = m_lo * r_i
+    emit_two_sum(fa2, fa3, ft2, ft3, ft4, ft5); // s_hi = fa2, s_lo = fa3
+
+    // s2_hi, s2_lo
+    __ fmul_d(fa4, fa2, fa2);
+    __ fmsub_d(ft2, fa2, fa2, fa4);
+    __ fadd_d(ft3, fa2, fa2);
+    __ fmadd_d(fa5, ft3, fa3, ft2);
+
+    // q = s_hi^3 * (Pln_3 + ...)
+    __ fld(fa6, Address(t3, (MC_PLN_3 + 7) * 8));
+    for (int i = 6; i >= 0; i--) {
+      __ fld(ft2, Address(t3, (MC_PLN_3 + i) * 8));
+      __ fmadd_d(fa6, fa2, fa6, ft2);
+    }
+    __ fmul_d(ft2, fa2, fa4);
+    __ fmul_d(fa6, fa6, ft2);
+
+    // t_hi = -0.5 * s2_hi, t_lo = -0.5 * s2_lo + q
+    __ fld(ft0, Address(t3, MC_NEG_HALF * 8));
+    __ fmul_d(ft2, ft0, fa4);
+    __ fmadd_d(ft3, ft0, fa5, fa6);
+    emit_two_sum(ft4, ft5, fa2, ft2, ft6, ft7);
+    __ fadd_d(ft5, ft5, fa3);
+    __ fadd_d(ft5, ft5, ft3);
+    emit_two_sum(fa6, fa7, ft4, ft5, ft6, ft7); // ln_hi = fa6, ln_lo = fa7
+
+    // (ln_hi, ln_lo) * (invln2_hi, invln2_lo)
+    __ fld(ft0, Address(t3, MC_INVLN2_HI * 8));
+    __ fld(ft1, Address(t3, MC_INVLN2_LO * 8));
+    __ fmul_d(ft2, fa6, ft0);         // l_hi
+    __ fmsub_d(ft3, fa6, ft0, ft2);   // l_err
+    __ fmadd_d(ft4, fa7, ft0, ft3);
+    __ fmadd_d(ft3, fa6, ft1, ft4);   // l_lo
+
+    // w = n + L_hi + L_lo + l_hi + l_lo
+    __ fcvt_d_l(ft0, t4);             // fn
+    emit_two_sum(ft4, ft5, ft0, ft8, ft6, ft7);
+    emit_two_sum(fa2, ft6, ft4, ft2, ft0, ft1);
+    __ fadd_d(ft5, ft5, ft9);
+    __ fadd_d(ft5, ft5, ft3);
+    __ fadd_d(ft5, ft5, ft6);
+    emit_two_sum(fa4, fa5, fa2, ft5, ft0, ft1); // w_hi = fa4, w_lo = fa5
+
+    // z = y * (w_hi + w_lo)
+    __ fmul_d(ft2, fa1, fa4);
+    __ fmsub_d(ft3, fa1, fa4, ft2);
+    __ fmadd_d(ft4, fa1, fa5, ft3);
+    emit_two_sum(fa2, fa3, ft2, ft4, ft0, ft1); // z_hi = fa2, z_lo = fa3
+
+    // Overflow / underflow bounds on (z_hi, z_lo)
+    Label not_ovf, not_udf;
+    __ fld(ft0, Address(t3, MC_1024 * 8));
+    __ flt_d(t0, ft0, fa2);
+    __ bnez(t0, ret_inf_s);
+    __ feq_d(t0, fa2, ft0);
+    __ beqz(t0, not_ovf);
+    __ fmv_d_x(ft1, zr);
+    __ fle_d(t0, ft1, fa3);
+    __ bnez(t0, ret_inf_s);
+    __ bind(not_ovf);
+
+    __ fld(ft0, Address(t3, MC_NEG1075 * 8));
+    __ flt_d(t0, fa2, ft0);
+    __ bnez(t0, ret_zero_s);
+    __ feq_d(t0, fa2, ft0);
+    __ beqz(t0, not_udf);
+    __ fmv_d_x(ft1, zr);
+    __ fle_d(t0, fa3, ft1);
+    __ bnez(t0, ret_zero_s);
+    __ bind(not_udf);
+
+    // Final exp2(z_hi + z_lo)
+    __ fld(ft0, Address(t3, MC_64 * 8));
+    __ fmul_d(ft1, fa2, ft0);
+    __ fcvt_l_d(t4, ft1, Assembler::rne);
+    __ fcvt_d_l(ft0, t4);
+    __ fld(ft1, Address(t3, MC_INV64 * 8));
+    __ fnmsub_d(ft2, ft0, ft1, fa2);
+    __ fadd_d(fa1, ft2, fa3);        // r
+
+    __ andi(t0, t4, 63);              // j
+    __ srai(t5, t4, 6);               // k
+    __ movptr(t1, (intptr_t)StubRoutines::riscv::math_exp2_table_addr());
+    __ slli(t0, t0, 4);
+    __ add(t1, t1, t0);
+    __ fld(fa2, Address(t1, 0));      // T_hi
+    __ fld(fa3, Address(t1, 8));      // T_lo
+
+    __ fld(ft2, Address(t3, (MC_P2_1 + 5) * 8));
+    for (int i = 4; i >= 0; i--) {
+      __ fld(ft0, Address(t3, (MC_P2_1 + i) * 8));
+      __ fmadd_d(ft2, fa1, ft2, ft0);
+    }
+    __ fmul_d(ft2, fa1, ft2);         // p2(r)
+
+    __ fmadd_d(ft0, fa2, ft2, fa3);
+    __ fadd_d(fa0, fa2, ft0);
+    emit_scale_pow2(fa0, t5);
+    __ fmv_x_d(t0, fa0);
+    __ orr(t0, t0, a3);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_one);
+    __ li(t0, (int64_t)0x3ff0000000000000ULL);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_nan_add);
+    __ fadd_d(fa0, fa0, fa1);
+    __ ret();
+
+    __ bind(ret_qnan);
+    __ li(t0, (int64_t)0x7ff8000000000000ULL);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_inf_or_zero);
+    __ mv(t0, zr);
+    __ beqz(a0, ret_signed_res);
+    __ mv(t0, t4); // +Inf
+    __ bind(ret_signed_res);
+    __ orr(t0, t0, a3);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_inf_s);
+    __ li(t0, (int64_t)0x7ff0000000000000ULL);
+    __ orr(t0, t0, a3);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_zero_s);
+    __ fmv_d_x(fa0, a3);
+    __ ret();
+
+    return start;
+  }
+
+  address generate_dsin() {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "dsin");
+    address start = __ pc();
+
+    Label ret_self, ret_nan, fallback, small_x, do_cos, apply_sign, ret_xor_sign;
+
+    __ fmv_x_d(t0, fa0);
+    __ srli(a0, t0, 63);
+    __ slli(a0, a0, 63); // original sign bit
+    __ slli(t1, t0, 1);
+    __ srli(t1, t1, 1);  // abs_u
+
+    __ li(t2, (int64_t)0x3e40000000000000ULL); // 2^-27
+    __ bltu(t1, t2, ret_self);
+    __ li(t2, (int64_t)0x7ff0000000000000ULL);
+    __ bgeu(t1, t2, ret_nan);
+    __ li(t2, (int64_t)0x413921fb54442d18ULL); // 2^20 * pi/2
+    __ bgtu(t1, t2, fallback);
+
+    __ movptr(t3, (intptr_t)StubRoutines::riscv::math_consts_addr());
+    __ fabs_d(fa1, fa0); // |x|
+    __ li(t2, (int64_t)0x3fe921fb54442d18ULL); // pi/4
+    __ bleu(t1, t2, small_x);
+
+    // 3-stage Cody-Waite reduction on |x|
+    __ fld(ft0, Address(t3, MC_INV_PIO2 * 8));
+    __ fmul_d(ft1, fa1, ft0);
+    __ fcvt_l_d(t4, ft1, Assembler::rne);
+    __ fcvt_d_l(ft0, t4);
+
+    __ fld(ft1, Address(t3, MC_PIO2_1 * 8));
+    __ fld(ft2, Address(t3, MC_PIO2_2 * 8));
+    __ fld(ft3, Address(t3, MC_PIO2_3 * 8));
+    __ fld(ft4, Address(t3, MC_PIO2_4 * 8));
+    __ fnmsub_d(ft5, ft0, ft1, fa1);                // t1 = |x| - fn * pio2_1 (exact)
+    __ fmul_d(ft6, ft0, ft2);                       // p2 = fn * pio2_2 (exact for |n| <= 2^20)
+    __ fneg_d(ft6, ft6);                            // -p2
+    emit_two_sum(ft7, ft8, ft5, ft6, ft9, ft10);    // t2 + e2 = t1 - p2
+    __ fmul_d(ft5, ft0, ft3);                       // p3 = RN(fn * pio2_3)
+    __ fmsub_d(ft1, ft0, ft3, ft5);                 // p3_err = fn * pio2_3 - p3 (exact)
+    __ fneg_d(ft5, ft5);                            // -p3
+    emit_two_sum(fa1, ft6, ft7, ft5, ft9, ft10);    // y_hi + e3 = t2 - p3
+    __ fadd_d(ft8, ft8, ft6);                       // e2 + e3
+    __ fsub_d(ft8, ft8, ft1);                       // e2 + e3 - p3_err
+    __ fnmsub_d(fa2, ft0, ft4, ft8);                // y_lo = (e2 + e3 - p3_err) - fn * pio2_4
+
+    __ andi(t5, t4, 3);
+    __ andi(t0, t5, 1);
+    __ bnez(t0, do_cos);
+    emit_kernel_sin(fa1, fa2, fa0, t3);
+    __ j(apply_sign);
+
+    __ bind(do_cos);
+    emit_kernel_cos(fa1, fa2, fa0, t3);
+
+    __ bind(apply_sign);
+    __ andi(t0, t5, 2);
+    __ beqz(t0, ret_xor_sign);
+    __ fneg_d(fa0, fa0);
+    __ bind(ret_xor_sign);
+    __ fmv_x_d(t0, fa0);
+    __ xorr(t0, t0, a0);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(small_x);
+    __ fmv_d_x(fa2, zr);
+    emit_kernel_sin(fa1, fa2, fa0, t3);
+    __ fmv_x_d(t0, fa0);
+    __ xorr(t0, t0, a0);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_self);
+    __ ret();
+
+    __ bind(ret_nan);
+    __ fsub_d(fa0, fa0, fa0);
+    __ ret();
+
+    __ bind(fallback);
+    __ movptr(t2, (intptr_t)CAST_FROM_FN_PTR(address, SharedRuntime::dsin));
+    __ jr(t2);
+
+    return start;
+  }
+
+  address generate_dcos() {
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "dcos");
+    address start = __ pc();
+
+    Label ret_one, ret_nan, fallback, small_x, do_sin, check_neg, done_cos;
+
+    __ fmv_x_d(t0, fa0);
+    __ slli(t1, t0, 1);
+    __ srli(t1, t1, 1);  // abs_u
+
+    __ li(t2, (int64_t)0x3e40000000000000ULL);
+    __ bltu(t1, t2, ret_one);
+    __ li(t2, (int64_t)0x7ff0000000000000ULL);
+    __ bgeu(t1, t2, ret_nan);
+    __ li(t2, (int64_t)0x413921fb54442d18ULL); // 2^20 * pi/2
+    __ bgtu(t1, t2, fallback);
+
+    __ movptr(t3, (intptr_t)StubRoutines::riscv::math_consts_addr());
+    __ fabs_d(fa1, fa0);
+    __ li(t2, (int64_t)0x3fe921fb54442d18ULL);
+    __ bleu(t1, t2, small_x);
+
+    __ fld(ft0, Address(t3, MC_INV_PIO2 * 8));
+    __ fmul_d(ft1, fa1, ft0);
+    __ fcvt_l_d(t4, ft1, Assembler::rne);
+    __ fcvt_d_l(ft0, t4);
+
+    __ fld(ft1, Address(t3, MC_PIO2_1 * 8));
+    __ fld(ft2, Address(t3, MC_PIO2_2 * 8));
+    __ fld(ft3, Address(t3, MC_PIO2_3 * 8));
+    __ fld(ft4, Address(t3, MC_PIO2_4 * 8));
+    __ fnmsub_d(ft5, ft0, ft1, fa1);                // t1 = |x| - fn * pio2_1 (exact)
+    __ fmul_d(ft6, ft0, ft2);                       // p2 = fn * pio2_2 (exact for |n| <= 2^20)
+    __ fneg_d(ft6, ft6);                            // -p2
+    emit_two_sum(ft7, ft8, ft5, ft6, ft9, ft10);    // t2 + e2 = t1 - p2
+    __ fmul_d(ft5, ft0, ft3);                       // p3 = RN(fn * pio2_3)
+    __ fmsub_d(ft1, ft0, ft3, ft5);                 // p3_err = fn * pio2_3 - p3 (exact)
+    __ fneg_d(ft5, ft5);                            // -p3
+    emit_two_sum(fa1, ft6, ft7, ft5, ft9, ft10);    // y_hi + e3 = t2 - p3
+    __ fadd_d(ft8, ft8, ft6);                       // e2 + e3
+    __ fsub_d(ft8, ft8, ft1);                       // e2 + e3 - p3_err
+    __ fnmsub_d(fa2, ft0, ft4, ft8);                // y_lo = (e2 + e3 - p3_err) - fn * pio2_4
+
+    __ andi(t5, t4, 3);
+    __ andi(t0, t5, 1);
+    __ bnez(t0, do_sin);
+    emit_kernel_cos(fa1, fa2, fa0, t3);
+    __ j(check_neg);
+
+    __ bind(do_sin);
+    emit_kernel_sin(fa1, fa2, fa0, t3);
+
+    __ bind(check_neg);
+    __ addi(t0, t5, 1);
+    __ andi(t0, t0, 2);
+    __ beqz(t0, done_cos);
+    __ fneg_d(fa0, fa0);
+    __ bind(done_cos);
+    __ ret();
+
+    __ bind(small_x);
+    __ fmv_d_x(fa2, zr);
+    emit_kernel_cos(fa1, fa2, fa0, t3);
+    __ ret();
+
+    __ bind(ret_one);
+    __ li(t0, (int64_t)0x3ff0000000000000ULL);
+    __ fmv_d_x(fa0, t0);
+    __ ret();
+
+    __ bind(ret_nan);
+    __ fsub_d(fa0, fa0, fa0);
+    __ ret();
+
+    __ bind(fallback);
+    __ movptr(t2, (intptr_t)CAST_FROM_FN_PTR(address, SharedRuntime::dcos));
+    __ jr(t2);
+
+    return start;
+  }
+
+  void generate_math_stubs() {
+    StubRoutines::riscv::_dsin = generate_dsin();
+    StubRoutines::riscv::_dcos = generate_dcos();
+    StubRoutines::riscv::_dlog = generate_dlog();
+    StubRoutines::riscv::_dexp = generate_dexp();
+    StubRoutines::riscv::_dpow = generate_dpow();
+
+    StubRoutines::_intrinsic_sin   = CAST_TO_FN_PTR(double (*)(double),         StubRoutines::riscv::_dsin);
+    StubRoutines::_intrinsic_cos   = CAST_TO_FN_PTR(double (*)(double),         StubRoutines::riscv::_dcos);
+    StubRoutines::_intrinsic_log   = CAST_TO_FN_PTR(double (*)(double),         StubRoutines::riscv::_dlog);
+    StubRoutines::_intrinsic_exp   = CAST_TO_FN_PTR(double (*)(double),         StubRoutines::riscv::_dexp);
+    StubRoutines::_intrinsic_pow   = CAST_TO_FN_PTR(double (*)(double, double), StubRoutines::riscv::_dpow);
+    StubRoutines::_intrinsic_tan   = CAST_TO_FN_PTR(double (*)(double),         SharedRuntime::dtan);
+    StubRoutines::_intrinsic_log10 = CAST_TO_FN_PTR(double (*)(double),         SharedRuntime::dlog10);
+  }
+
+  // -------------------------------------------------------------
+  // RVV Adler32 & Base64 Intrinsics
+  // -------------------------------------------------------------
+  address generate_updateBytesAdler32() {
+    assert(UseAdler32Intrinsics, "need Adler32 intrinsics support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "updateBytesAdler32");
+    address start = __ pc();
+
+    const Register adler     = c_rarg0;
+    const Register buf       = c_rarg1;
+    const Register len       = c_rarg2;
+    const Register s1        = c_rarg3;
+    const Register s2        = c_rarg4;
+    const Register vl_max    = c_rarg5;
+    const Register nmax_reg  = c_rarg6;
+    const Register base_reg  = c_rarg7;
+    const Register rem       = t2;
+    const Register rem_start = t3;
+    const Register tmp1      = t4;
+    const Register tmp2      = t5;
+    const Register tmp3      = t6;
+
+    Label L_done, L_chunk_loop, L_rem_ok, L_vec_loop;
+    Label L_tail_vector, L_tail_scalar, L_tail_scalar_loop, L_pack;
+
+    __ enter();
+    __ sext_w(len, len);
+    __ blez(len, L_done);
+    __ beqz(buf, L_done);
+
+    __ zext(s1, adler, 16);
+    __ srli(s2, adler, 16);
+    __ zext(s2, s2, 16);
+
+    __ li(base_reg, 65521);
+    __ li(nmax_reg, 5552);
+
+    __ li(t0, 16);
+    __ blt(len, t0, L_tail_scalar);
+
+    __ vsetvli(vl_max, nmax_reg, Assembler::e8, Assembler::m2);
+    __ blt(len, vl_max, L_tail_vector);
+
+    __ bind(L_chunk_loop);
+    __ mv(rem, nmax_reg);
+    __ bge(len, nmax_reg, L_rem_ok);
+    __ mv(rem, len);
+    __ bind(L_rem_ok);
+    __ mv(rem_start, rem);
+
+    __ vsetvli(zr, vl_max, Assembler::e32, Assembler::m8);
+    __ vmv_v_i(v8, 0);
+    __ vmv_v_i(v16, 0);
+
+    __ bind(L_vec_loop);
+    __ vsetvli(zr, vl_max, Assembler::e8, Assembler::m2);
+    __ vle8_v(v4, buf);
+    __ add(buf, buf, vl_max);
+    __ sub(rem, rem, vl_max);
+    __ vsetvli(zr, vl_max, Assembler::e32, Assembler::m8);
+    __ vadd_vv(v16, v16, v8);
+    __ vzext_vf4(v24, v4);
+    __ vadd_vv(v8, v8, v24);
+    __ bge(rem, vl_max, L_vec_loop);
+
+    __ sub(tmp1, rem_start, rem);
+    __ sub(len, len, tmp1);
+    __ mul(t0, tmp1, s1);
+    __ add(s2, s2, t0);
+
+    __ vid_v(v24);
+    __ vrsub_vx(v24, v24, vl_max);
+    __ vmul_vv(v24, v8, v24);
+
+    __ vsetivli(zr, 1, Assembler::e64, Assembler::m1);
+    __ vmv_s_x(v0, zr);
+    __ vsetvli(zr, vl_max, Assembler::e32, Assembler::m8);
+    __ vwredsumu_vs(v1, v24, v0);
+    __ vwredsumu_vs(v2, v16, v0);
+    __ vwredsumu_vs(v3, v8, v0);
+
+    __ vsetivli(zr, 1, Assembler::e64, Assembler::m1);
+    __ vmv_x_s(tmp1, v1);
+    __ vmv_x_s(tmp2, v2);
+    __ vmv_x_s(tmp3, v3);
+
+    __ mul(tmp2, tmp2, vl_max);
+    __ add(s2, s2, tmp1);
+    __ add(s2, s2, tmp2);
+    __ add(s1, s1, tmp3);
+    __ remu(s1, s1, base_reg);
+    __ remu(s2, s2, base_reg);
+    __ bge(len, vl_max, L_chunk_loop);
+
+    __ beqz(len, L_pack);
+    __ li(t0, 16);
+    __ blt(len, t0, L_tail_scalar);
+
+    __ bind(L_tail_vector);
+    __ vsetvli(tmp1, len, Assembler::e8, Assembler::m2);
+    __ vle8_v(v4, buf);
+    __ vsetvli(zr, tmp1, Assembler::e32, Assembler::m8);
+    __ vzext_vf4(v24, v4);
+    __ vid_v(v8);
+    __ vrsub_vx(v8, v8, tmp1);
+    __ vmul_vv(v8, v24, v8);
+
+    __ vsetivli(zr, 1, Assembler::e64, Assembler::m1);
+    __ vmv_s_x(v0, zr);
+    __ vsetvli(zr, tmp1, Assembler::e32, Assembler::m8);
+    __ vwredsumu_vs(v1, v8, v0);
+    __ vwredsumu_vs(v2, v24, v0);
+
+    __ vsetivli(zr, 1, Assembler::e64, Assembler::m1);
+    __ vmv_x_s(tmp2, v1);
+    __ vmv_x_s(tmp3, v2);
+
+    __ mul(t0, tmp1, s1);
+    __ add(s2, s2, t0);
+    __ add(s2, s2, tmp2);
+    __ add(s1, s1, tmp3);
+    __ remu(s1, s1, base_reg);
+    __ remu(s2, s2, base_reg);
+    __ j(L_pack);
+
+    __ bind(L_tail_scalar);
+    __ bind(L_tail_scalar_loop);
+    __ lbu(tmp1, Address(buf, 0));
+    __ addi(buf, buf, 1);
+    __ add(s1, s1, tmp1);
+    __ add(s2, s2, s1);
+    __ subi(len, len, 1);
+    __ bgtz(len, L_tail_scalar_loop);
+    __ remu(s1, s1, base_reg);
+    __ remu(s2, s2, base_reg);
+
+    __ bind(L_pack);
+    __ slli(s2, s2, 16);
+    __ orr(c_rarg0, s1, s2);
+
+    __ bind(L_done);
+    __ sext_w(c_rarg0, c_rarg0);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  address generate_base64_encodeBlock() {
+    assert(UseBASE64Intrinsics, "need BASE64 intrinsics support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "base64_encodeBlock");
+    address start = __ pc();
+
+    const Register src       = c_rarg0;
+    const Register len       = c_rarg1;
+    const Register dst       = c_rarg2;
+    const Register isURL     = c_rarg3;
+    const Register vl        = c_rarg4;
+    const Register reg_63    = c_rarg5;
+    const Register reg_25    = c_rarg6;
+    const Register reg_51    = c_rarg7;
+    const Register reg_62    = t1;
+    const Register reg_65    = t2;
+    const Register reg_neg75 = t3;
+    const Register reg_d62   = t4;
+    const Register reg_d63   = t5;
+    const Register triplets  = t6;
+
+    Label L_done, L_url, L_const_done, L_loop;
+
+    __ enter();
+    __ sext_w(len, len);
+    __ blez(len, L_done);
+    __ li(t0, 3);
+    __ divu(triplets, len, t0);
+    __ beqz(triplets, L_done);
+
+    __ li(reg_63, 63);
+    __ li(reg_25, 25);
+    __ li(reg_51, 51);
+    __ li(reg_62, 62);
+    __ li(reg_65, 65);
+    __ li(reg_neg75, -75);
+
+    __ andi(isURL, isURL, 0xff);
+    __ bnez(isURL, L_url);
+    __ li(reg_d62, -15);
+    __ li(reg_d63, -12);
+    __ j(L_const_done);
+
+    __ bind(L_url);
+    __ li(reg_d62, -13);
+    __ li(reg_d63, 36);
+
+    __ bind(L_const_done);
+    __ bind(L_loop);
+    __ vsetvli(vl, triplets, Assembler::e8, Assembler::m2);
+    __ vlseg3e8_v(v8, src);
+
+    __ vsrl_vi(v16, v8, 2);
+
+    __ vand_vi(v2, v8, 0x03);
+    __ vsll_vi(v2, v2, 4);
+    __ vsrl_vi(v4, v10, 4);
+    __ vor_vv(v18, v2, v4);
+
+    __ vand_vi(v2, v10, 0x0f);
+    __ vsll_vi(v2, v2, 2);
+    __ vsrl_vi(v4, v12, 6);
+    __ vor_vv(v20, v2, v4);
+
+    __ vand_vx(v22, v12, reg_63);
+
+    __ vsetvli(t0, zr, Assembler::e8, Assembler::m8);
+    __ vmv_v_x(v24, reg_65);
+    __ vmsgtu_vx(v0, v16, reg_25);
+    __ vadd_vi(v24, v24, 6, Assembler::v0_t);
+    __ vmsgtu_vx(v0, v16, reg_51);
+    __ vadd_vx(v24, v24, reg_neg75, Assembler::v0_t);
+    __ vmseq_vx(v0, v16, reg_62);
+    __ vadd_vx(v24, v24, reg_d62, Assembler::v0_t);
+    __ vmseq_vx(v0, v16, reg_63);
+    __ vadd_vx(v24, v24, reg_d63, Assembler::v0_t);
+    __ vadd_vv(v16, v16, v24);
+
+    __ vsetvli(zr, vl, Assembler::e8, Assembler::m2);
+    __ vsseg4e8_v(v16, dst);
+
+    __ sub(triplets, triplets, vl);
+    __ slli(t0, vl, 1);
+    __ add(t0, t0, vl);
+    __ add(src, src, t0);
+    __ slli(t0, vl, 2);
+    __ add(dst, dst, t0);
+    __ bnez(triplets, L_loop);
+
+    __ bind(L_done);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  address generate_base64_decodeBlock() {
+    assert(UseBASE64Intrinsics, "need BASE64 intrinsics support");
+    __ align(CodeEntryAlignment);
+    StubCodeMark mark(this, "StubRoutines", "base64_decodeBlock");
+    address start = __ pc();
+
+    const Register src       = c_rarg0;
+    const Register len       = c_rarg1;
+    const Register dst       = c_rarg2;
+    const Register isURL     = c_rarg3;
+    const Register dst_rem   = c_rarg4; // dead once max_quads is computed; reused as vl
+    const Register rem_quads = c_rarg3; // aliases isURL after L_const_done
+    const Register vl        = c_rarg4;
+    const Register vlmax_m1  = c_rarg5;
+    const Register reg_neg65 = c_rarg6;
+    const Register reg_25    = c_rarg7;
+    const Register reg_97    = t1;
+    const Register reg_neg71 = t2;
+    const Register reg_48    = t3;
+    const Register reg_c62   = t4;
+    const Register reg_off62 = t5;
+    const Register reg_c63   = t6;
+    const Register dst_start = x9;
+    const Register reg_off63 = x18;
+    const Register quads     = len;
+
+    Label L_done, L_trap, L_no_overlap, L_url, L_const_done,
+          L_max_quads_ready, L_cap_ok, L_loop, L_no_prefill,
+          L_found_invalid, L_check_overflow;
+
+    __ enter();
+    __ push_reg(RegSet::of(x9, x18), sp);
+    __ mv(dst_start, dst);
+    __ sext_w(len, len);
+    __ blez(len, L_done);
+    __ srai(quads, len, 2);
+    __ blez(quads, L_done);
+
+    // If dst overlaps (src, src + len) with dst > src, trap before writing so the
+    // interpreter handles forward-overlapping self-decode element-by-element.
+    __ bleu(dst, src, L_no_overlap);
+    __ slli(t0, quads, 2);
+    __ add(t0, src, t0);
+    __ bgeu(dst, t0, L_no_overlap);
+    __ j(L_trap);
+    __ bind(L_no_overlap);
+
+    __ li(reg_neg65, -65);
+    __ li(reg_25, 25);
+    __ li(reg_97, 97);
+    __ li(reg_neg71, -71);
+    __ li(reg_48, 48);
+
+    __ andi(isURL, isURL, 0xff);
+    __ bnez(isURL, L_url);
+    __ li(reg_c62, '+');
+    __ li(reg_off62, 19);
+    __ li(reg_c63, '/');
+    __ li(reg_off63, 16);
+    __ j(L_const_done);
+
+    __ bind(L_url);
+    __ li(reg_c62, '-');
+    __ li(reg_off62, 17);
+    __ li(reg_c63, '_');
+    __ li(reg_off63, -32);
+
+    __ bind(L_const_done);
+    // isURL (c_rarg3) is now dead and repurposed as rem_quads.
+    // Compute max_quads = (dst_rem <= 0) ? 0 : dst_rem / 3 in t0.
+    __ sext_w(dst_rem, dst_rem);
+    __ mv(t0, zr);
+    __ blez(dst_rem, L_max_quads_ready);
+    __ li(t0, 3);
+    __ divu(t0, dst_rem, t0);
+    __ bind(L_max_quads_ready);
+    // dst_rem (c_rarg4) is now dead and repurposed as vl.
+
+    __ mv(rem_quads, zr);
+    __ ble(quads, t0, L_cap_ok);
+    __ sub(rem_quads, quads, t0);
+    __ mv(quads, t0);
+    __ beqz(quads, L_check_overflow);
+    __ bind(L_cap_ok);
+
+    __ vsetvli(vlmax_m1, zr, Assembler::e8, Assembler::m1);
+
+    __ bind(L_loop);
+    __ slli(t0, vlmax_m1, 1);
+    __ bge(quads, t0, L_no_prefill);
+    __ vsetvli(t0, zr, Assembler::e8, Assembler::m4);
+    __ li(t0, 'A');
+    __ vmv_v_x(v8, t0);
+    __ bind(L_no_prefill);
+
+    __ vsetvli(vl, quads, Assembler::e8, Assembler::m1, Assembler::mu, Assembler::tu);
+    __ vlseg4e8_v(v8, src);
+
+    __ vsetvli(t0, zr, Assembler::e8, Assembler::m4);
+    __ vmv_v_x(v4, reg_neg65);
+
+    __ vadd_vx(v12, v8, reg_neg65);
+    __ vmsleu_vx(v1, v12, reg_25);
+
+    __ vsub_vx(v12, v8, reg_97);
+    __ vmsleu_vx(v0, v12, reg_25);
+    __ vmor_mm(v1, v1, v0);
+    __ vmerge_vxm(v4, v4, reg_neg71);
+
+    __ vsub_vx(v12, v8, reg_48);
+    __ vmsleu_vi(v0, v12, 9);
+    __ vmor_mm(v1, v1, v0);
+    __ vmerge_vim(v4, v4, 4);
+
+    __ vmseq_vx(v0, v8, reg_c62);
+    __ vmor_mm(v1, v1, v0);
+    __ vmerge_vxm(v4, v4, reg_off62);
+
+    __ vmseq_vx(v0, v8, reg_c63);
+    __ vmor_mm(v1, v1, v0);
+    __ vmerge_vxm(v4, v4, reg_off63);
+
+    __ vmnand_mm(v1, v1, v1);
+    __ vadd_vv(v8, v8, v4);
+    __ vfirst_m(t0, v1);
+    __ bgez(t0, L_found_invalid);
+
+    __ vsetvli(zr, vl, Assembler::e8, Assembler::m1);
+    __ vsll_vi(v24, v8, 2);
+    __ vsrl_vi(v12, v9, 4);
+    __ vor_vv(v24, v24, v12);
+
+    __ vsll_vi(v25, v9, 4);
+    __ vsrl_vi(v12, v10, 2);
+    __ vor_vv(v25, v25, v12);
+
+    __ vsll_vi(v26, v10, 6);
+    __ vor_vv(v26, v26, v11);
+
+    __ vsseg3e8_v(v24, dst);
+
+    __ slli(t0, vl, 2);
+    __ add(src, src, t0);
+    __ slli(t0, vl, 1);
+    __ add(t0, t0, vl);
+    __ add(dst, dst, t0);
+    __ sub(quads, quads, vl);
+    __ bgtz(quads, L_loop);
+    __ beqz(rem_quads, L_done);
+
+    // All max_quads fit in dst and were valid, and rem_quads > 0 remain in src.
+    // Check the next quad without writing dst: if it has a non-Base64 byte, return
+    // dst - dst_start (>= 0) cleanly; if all 4 bytes are valid Base64, return -1
+    // so C2 traps to the interpreter to throw ArrayIndexOutOfBoundsException.
+    __ bind(L_check_overflow);
+    __ vsetvli(t0, zr, Assembler::e8, Assembler::m4);
+    __ li(t0, 'A');
+    __ vmv_v_x(v8, t0);
+    __ vsetivli(zr, 1, Assembler::e8, Assembler::m1, Assembler::mu, Assembler::tu);
+    __ vlseg4e8_v(v8, src);
+
+    __ vsetvli(t0, zr, Assembler::e8, Assembler::m4);
+    __ vadd_vx(v12, v8, reg_neg65);
+    __ vmsleu_vx(v1, v12, reg_25);
+
+    __ vsub_vx(v12, v8, reg_97);
+    __ vmsleu_vx(v0, v12, reg_25);
+    __ vmor_mm(v1, v1, v0);
+
+    __ vsub_vx(v12, v8, reg_48);
+    __ vmsleu_vi(v0, v12, 9);
+    __ vmor_mm(v1, v1, v0);
+
+    __ vmseq_vx(v0, v8, reg_c62);
+    __ vmor_mm(v1, v1, v0);
+
+    __ vmseq_vx(v0, v8, reg_c63);
+    __ vmor_mm(v1, v1, v0);
+
+    __ vmnand_mm(v1, v1, v1);
+    __ vfirst_m(t0, v1);
+    __ bgez(t0, L_done);
+
+    __ bind(L_trap);
+    __ li(c_rarg0, -1);
+    __ pop_reg(RegSet::of(x9, x18), sp);
+    __ leave();
+    __ ret();
+
+    __ bind(L_found_invalid);
+    __ vsetvli(t0, zr, Assembler::e8, Assembler::m4);
+    __ vmv_v_i(v12, 0);
+    __ vmand_mm(v0, v1, v1);
+    __ vmerge_vim(v12, v12, 1);
+
+    __ vsetvli(zr, vl, Assembler::e8, Assembler::m1);
+    __ vor_vv(v12, v12, v13);
+    __ vor_vv(v14, v14, v15);
+    __ vor_vv(v12, v12, v14);
+    __ vmsne_vi(v0, v12, 0);
+    __ vfirst_m(vl, v0);
+    __ blez(vl, L_done);
+
+    __ vsetvli(zr, vl, Assembler::e8, Assembler::m1);
+    __ vsll_vi(v24, v8, 2);
+    __ vsrl_vi(v12, v9, 4);
+    __ vor_vv(v24, v24, v12);
+
+    __ vsll_vi(v25, v9, 4);
+    __ vsrl_vi(v12, v10, 2);
+    __ vor_vv(v25, v25, v12);
+
+    __ vsll_vi(v26, v10, 6);
+    __ vor_vv(v26, v26, v11);
+
+    __ vsseg3e8_v(v24, dst);
+    __ slli(t0, vl, 1);
+    __ add(t0, t0, vl);
+    __ add(dst, dst, t0);
+
+    __ bind(L_done);
+    __ sub(c_rarg0, dst, dst_start);
+    __ sext_w(c_rarg0, c_rarg0);
+    __ pop_reg(RegSet::of(x9, x18), sp);
+    __ leave();
+    __ ret();
+
+    return start;
+  }
+
+  // -------------------------------------------------------------
   // Phase 1 (generate_initial) and Phase 2 (generate_all)
   // -------------------------------------------------------------
   void generate_initial() {
@@ -3602,6 +4937,8 @@ class StubGenerator: public StubCodeGenerator {
       StubRoutines::_crc_table_adr    = (address)StubRoutines::riscv::_crc_table;
       StubRoutines::_updateBytesCRC32 = generate_updateBytesCRC32();
     }
+
+    generate_math_stubs();
   }
 
   void generate_all() {
@@ -3666,6 +5003,15 @@ class StubGenerator: public StubCodeGenerator {
     if (UseSHA512Intrinsics) {
       StubRoutines::_sha512_implCompress   = generate_sha512_implCompress(false, "sha512_implCompress");
       StubRoutines::_sha512_implCompressMB = generate_sha512_implCompress(true,  "sha512_implCompressMB");
+    }
+
+    if (UseAdler32Intrinsics) {
+      StubRoutines::_updateBytesAdler32 = generate_updateBytesAdler32();
+    }
+
+    if (UseBASE64Intrinsics) {
+      StubRoutines::_base64_encodeBlock = generate_base64_encodeBlock();
+      StubRoutines::_base64_decodeBlock = generate_base64_decodeBlock();
     }
 
     generate_compare_long_strings();

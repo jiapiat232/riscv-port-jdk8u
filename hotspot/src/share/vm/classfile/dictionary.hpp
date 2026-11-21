@@ -280,6 +280,8 @@ class DictionaryEntry : public HashtableEntry<Klass*, mtClass> {
   bool contains_protection_domain(oop protection_domain) const;
   // Adds a protection domain to the approved set.
   void add_protection_domain(Dictionary* dict, oop protection_domain);
+  // Removes dead protection domain entries during Dictionary::unlink.
+  void unlink_protection_domain_set(BoolObjectClosure* is_alive);
 
   Klass* klass() const { return (Klass*)literal(); }
   Klass** klass_addr() { return (Klass**)literal_addr(); }

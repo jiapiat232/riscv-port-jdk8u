@@ -319,9 +319,33 @@ void Dictionary::methods_do(void f(Method*)) {
   }
 }
 
+void DictionaryEntry::unlink_protection_domain_set(BoolObjectClosure* is_alive) {
+  assert(SafepointSynchronize::is_at_safepoint(), "must be at safepoint");
+  ProtectionDomainEntry** prev = &_pd_set;
+  ProtectionDomainEntry* current = _pd_set;
+  while (current != NULL) {
+    ProtectionDomainEntry* next = current->_next;
+    if (!is_alive->do_object_b(current->protection_domain())) {
+      *prev = next;
+      delete current;
+    } else {
+      prev = &current->_next;
+    }
+    current = next;
+  }
+}
+
 void Dictionary::unlink(BoolObjectClosure* is_alive) {
-  // Only the protection domain cache table may contain references to the heap
-  // that need to be unlinked.
+  assert(SafepointSynchronize::is_at_safepoint(), "must be at safepoint");
+  // Remove dead ProtectionDomainEntry links from live DictionaryEntries BEFORE
+  // _pd_cache_table->unlink frees the underlying ProtectionDomainCacheEntry objects.
+  for (int index = 0; index < table_size(); index++) {
+    for (DictionaryEntry* probe = bucket(index);
+                          probe != NULL;
+                          probe = probe->next()) {
+      probe->unlink_protection_domain_set(is_alive);
+    }
+  }
   _pd_cache_table->unlink(is_alive);
 }
 

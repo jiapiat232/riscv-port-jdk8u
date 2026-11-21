@@ -23,6 +23,7 @@
  */
 
 #include "precompiled.hpp"
+#include "gc_implementation/g1/g1NUMA.inline.hpp"
 #include "gc_implementation/g1/heapRegion.hpp"
 #include "gc_implementation/g1/heapRegionManager.inline.hpp"
 #include "gc_implementation/g1/heapRegionSet.inline.hpp"
@@ -105,6 +106,9 @@ void HeapRegionManager::uncommit_regions(uint start, size_t num_regions) {
 
   _num_committed -= (uint)num_regions;
 
+  for (uint i = start; i < start + num_regions; i++) {
+    at(i)->set_node_index(G1NodeIndex::InvalidNodeIndex);
+  }
   _available_map.par_clear_range(start, start + num_regions, BitMap::unknown_range);
   _heap_mapper->uncommit_regions(start, num_regions);
 
@@ -141,7 +145,8 @@ void HeapRegionManager::make_regions_available(uint start, uint num_regions) {
     MemRegion mr(bottom, bottom + HeapRegion::GrainWords);
 
     hr->initialize(mr);
-    insert_into_free_list(at(i));
+    hr->set_node_index(G1NUMA::numa()->preferred_node_index_for_index(i));
+    insert_into_free_list(hr);
   }
 }
 
@@ -165,6 +170,28 @@ MemoryUsage HeapRegionManager::get_auxiliary_data_memory_usage() const {
 
 uint HeapRegionManager::expand_by(uint num_regions) {
   return expand_at(0, num_regions);
+}
+
+uint HeapRegionManager::expand_on_preferred_node(uint node_index) {
+  G1NUMA* numa = G1NUMA::numa();
+  if (!numa->is_enabled() || !numa->is_valid_node_index(node_index)) {
+    return expand_by(1);
+  }
+
+  uint cur = 0;
+  uint idx_last_found = 0;
+  uint num_last_found = 0;
+  while ((num_last_found = find_unavailable_from_idx(cur, &idx_last_found)) > 0) {
+    for (uint i = idx_last_found; i < idx_last_found + num_last_found; i++) {
+      if (numa->preferred_node_index_for_index(i) == node_index) {
+        make_regions_available(i, 1);
+        verify_optional();
+        return 1;
+      }
+    }
+    cur = idx_last_found + num_last_found + 1;
+  }
+  return expand_by(1);
 }
 
 uint HeapRegionManager::expand_at(uint start, uint num_regions) {
@@ -374,8 +401,11 @@ uint HeapRegionManager::shrink_by(uint num_regions_to_remove) {
 
     uncommit_regions(idx_last_found + num_last_found - to_remove, to_remove);
 
-    cur -= num_last_found;
     removed += to_remove;
+    if (idx_last_found == 0) {
+      break;
+    }
+    cur = idx_last_found - 1;
   }
 
   verify_optional();

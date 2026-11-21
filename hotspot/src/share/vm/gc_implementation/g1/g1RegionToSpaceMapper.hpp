@@ -36,14 +36,14 @@ class G1MappingChangedListener VALUE_OBJ_CLASS_SPEC {
   // Zero_filled indicates that the memory can be considered as filled with zero bytes
   // when called.
   virtual void on_commit(uint start_idx, size_t num_regions, bool zero_filled) = 0;
+  virtual bool needs_deferred_pretouch() const { return false; }
 };
 
 // Maps region based commit/uncommit requests to the underlying page sized virtual
 // space.
 class G1RegionToSpaceMapper : public CHeapObj<mtGC> {
- private:
-  G1MappingChangedListener* _listener;
  protected:
+  G1MappingChangedListener* _listener;
   // Backing storage.
   G1PageBasedVirtualSpace _storage;
 
@@ -54,6 +54,7 @@ class G1RegionToSpaceMapper : public CHeapObj<mtGC> {
   G1RegionToSpaceMapper(ReservedSpace rs, size_t used_size, size_t page_size, size_t region_granularity, MemoryType type);
 
   void fire_on_commit(uint start_idx, size_t num_regions, bool zero_filled);
+  bool has_listener() const { return _listener != NULL; }
  public:
   MemRegion reserved() { return _storage.reserved(); }
 

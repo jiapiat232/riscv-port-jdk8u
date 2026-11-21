@@ -26,6 +26,7 @@
 #define SHARE_VM_GC_IMPLEMENTATION_G1_VM_OPERATIONS_G1_HPP
 
 #include "gc_implementation/g1/g1AllocationContext.hpp"
+#include "gc_implementation/g1/g1NUMA.hpp"
 #include "gc_implementation/shared/vmGCOperations.hpp"
 
 // VM_operations for the G1 collector.
@@ -39,17 +40,18 @@
 class VM_G1OperationWithAllocRequest : public VM_CollectForAllocation {
 protected:
   bool      _pause_succeeded;
-  AllocationContext_t _allocation_context;
+  uint      _node_index;
 
 public:
   VM_G1OperationWithAllocRequest(uint           gc_count_before,
                                  size_t         word_size,
                                  GCCause::Cause gc_cause)
     : VM_CollectForAllocation(word_size, gc_count_before, gc_cause),
-      _pause_succeeded(false) {}
+      _pause_succeeded(false),
+      _node_index(G1NodeIndex::AnyNodeIndex) {}
   bool pause_succeeded() { return _pause_succeeded; }
-  void set_allocation_context(AllocationContext_t context) { _allocation_context = context; }
-  AllocationContext_t  allocation_context() { return _allocation_context; }
+  void set_node_index(uint node_index) { _node_index = node_index; }
+  uint node_index() const { return _node_index; }
 };
 
 class VM_G1CollectFull: public VM_GC_Operation {

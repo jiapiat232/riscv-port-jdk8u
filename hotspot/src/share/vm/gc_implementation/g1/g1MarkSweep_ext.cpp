@@ -25,7 +25,4 @@
 #include "precompiled.hpp"
 #include "gc_implementation/g1/g1MarkSweep.hpp"
 
-void G1MarkSweep::prepare_compaction() {
-  G1PrepareCompactClosure blk;
-  G1MarkSweep::prepare_compaction_work(&blk);
-}
+// Parallel compaction is handled by G1FullCollector.

@@ -218,6 +218,10 @@ class StubRoutines: AllStatic {
 
   static address _updateBytesCRC32;
   static address _crc_table_adr;
+  static address _updateBytesAdler32;
+
+  static address _base64_encodeBlock;
+  static address _base64_decodeBlock;
 
   static address _multiplyToLen;
   static address _squareToLen;
@@ -381,6 +385,10 @@ class StubRoutines: AllStatic {
 
   static address updateBytesCRC32()    { return _updateBytesCRC32; }
   static address crc_table_addr()      { return _crc_table_adr; }
+  static address updateBytesAdler32()  { return _updateBytesAdler32; }
+
+  static address base64_encodeBlock()  { return _base64_encodeBlock; }
+  static address base64_decodeBlock()  { return _base64_decodeBlock; }
 
   static address multiplyToLen()       {return _multiplyToLen; }
   static address squareToLen()         {return _squareToLen; }

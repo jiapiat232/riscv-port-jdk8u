@@ -360,6 +360,7 @@ void SuperWord::unrolling_analysis(int& local_loop_unroll_factor) {
     }
 #endif
   }
+  cl()->mark_was_slp();
 }
 
 int SuperWord::max_vector_size_in_def_use_chain(MemNode* s) const {

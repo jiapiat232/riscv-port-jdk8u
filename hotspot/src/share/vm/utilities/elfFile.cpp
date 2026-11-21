@@ -261,8 +261,8 @@ bool ElfFile::specifies_noexecstack() {
       }
     }
   }
-// AARCH64 defaults to noexecstack. All others default to execstack.
-#ifdef AARCH64
+// AARCH64 and RISCV default to noexecstack. All others default to execstack.
+#if defined(AARCH64) || defined(RISCV)
   return true;
 #else
   return false;

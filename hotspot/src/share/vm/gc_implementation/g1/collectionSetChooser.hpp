@@ -98,6 +98,46 @@ public:
     _curr_index += 1;
   }
 
+  // Return the lowest-efficiency (highest-cost/RSet) candidate region before
+  // the waste-skippable tail (whose sum of reclaimable bytes <= waste_bytes_limit),
+  // provided its index is strictly greater than _curr_index. Otherwise NULL.
+  HeapRegion* peek_mandatory_tail(size_t waste_bytes_limit, uint* tail_idx) {
+    size_t tail_reclaimable = 0;
+    uint idx = _length;
+    while (idx > _curr_index) {
+      idx -= 1;
+      HeapRegion* r = regions_at(idx);
+      assert(r != NULL, "invariant");
+      tail_reclaimable += r->reclaimable_bytes();
+      if (tail_reclaimable > waste_bytes_limit) {
+        if (idx > _curr_index) {
+          *tail_idx = idx;
+          return r;
+        }
+        break;
+      }
+    }
+    return NULL;
+  }
+
+  // Remove candidate region at idx (_curr_index <= idx < _length) by shifting
+  // [_curr_index .. idx - 1] right by 1, preserving sorted order and _length.
+  void remove_at_and_shift(uint idx, HeapRegion* hr) {
+    assert(hr != NULL, "pre-condition");
+    assert(_curr_index <= idx && idx < _length, "pre-condition");
+    assert(regions_at(idx) == hr, "pre-condition");
+    for (uint i = idx; i > _curr_index; --i) {
+      regions_at_put(i, regions_at(i - 1));
+    }
+    regions_at_put(_curr_index, NULL);
+    assert(hr->reclaimable_bytes() <= _remaining_reclaimable_bytes,
+           err_msg("remaining reclaimable bytes inconsistent "
+                   "from region: " SIZE_FORMAT " remaining: " SIZE_FORMAT,
+                   hr->reclaimable_bytes(), _remaining_reclaimable_bytes));
+    _remaining_reclaimable_bytes -= hr->reclaimable_bytes();
+    _curr_index += 1;
+  }
+
   CollectionSetChooser();
 
   void sort_regions();

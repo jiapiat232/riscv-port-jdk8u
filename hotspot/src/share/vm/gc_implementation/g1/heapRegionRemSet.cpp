@@ -903,7 +903,7 @@ void HeapRegionRemSet::print() {
   size_t card_index;
   while (iter.has_next(card_index)) {
     HeapWord* card_start =
-      G1CollectedHeap::heap()->bot_shared()->address_for_index(card_index);
+      G1CollectedHeap::heap()->bot_shared()->address_for_index_raw(card_index);
     gclog_or_tty->print_cr("  Card " PTR_FORMAT, card_start);
   }
   if (iter.n_yielded() != occupied()) {
@@ -1032,8 +1032,8 @@ bool HeapRegionRemSetIterator::coarse_has_next(size_t& card_index) {
     if ((size_t)_coarse_cur_region_index < _coarse_map->size()) {
       _coarse_cur_region_cur_card = 0;
       HeapWord* r_bot =
-        _g1h->region_at((uint) _coarse_cur_region_index)->bottom();
-      _cur_region_card_offset = _bosa->index_for(r_bot);
+        _g1h->bottom_addr_for_region((uint) _coarse_cur_region_index);
+      _cur_region_card_offset = _bosa->index_for_raw(r_bot);
     } else {
       return false;
     }
@@ -1074,7 +1074,7 @@ void HeapRegionRemSetIterator::switch_to_prt(PerRegionTable* prt) {
   _fine_cur_prt = prt;
 
   HeapWord* r_bot = _fine_cur_prt->hr()->bottom();
-  _cur_region_card_offset = _bosa->index_for(r_bot);
+  _cur_region_card_offset = _bosa->index_for_raw(r_bot);
 
   // The bitmap scan for the PRT always scans from _cur_region_cur_card + 1.
   // To avoid special-casing this start case, and not miss the first bitmap

@@ -40,7 +40,10 @@ G1ParScanThreadState::G1ParScanThreadState(G1CollectedHeap* g1h, uint queue_num,
     _term_attempts(0),
     _tenuring_threshold(g1h->g1_policy()->tenuring_threshold()),
     _age_table(false), _scanner(g1h, rp),
-    _strong_roots_time(0), _term_time(0) {
+    _strong_roots_time(0), _term_time(0),
+    _num_numa_nodes(0),
+    _numa_surv_requested(NULL),
+    _numa_surv_hit(NULL) {
   _scanner.set_par_scan_thread_state(this);
   // we allocate G1YoungSurvRateNumRegions plus one entries, since
   // we "sacrifice" entry 0 to keep track of surviving bytes for
@@ -60,6 +63,16 @@ G1ParScanThreadState::G1ParScanThreadState(G1CollectedHeap* g1h, uint queue_num,
 
   _g1_par_allocator = G1ParGCAllocator::create_allocator(_g1h);
 
+  if (UseNUMA && NUMAStats && _g1h->numa()->has_stats()) {
+    _num_numa_nodes = _g1h->numa()->num_active_nodes();
+    _numa_surv_requested = NEW_C_HEAP_ARRAY(size_t, _num_numa_nodes, mtGC);
+    _numa_surv_hit = NEW_C_HEAP_ARRAY(size_t, _num_numa_nodes, mtGC);
+    for (uint i = 0; i < _num_numa_nodes; i++) {
+      _numa_surv_requested[i] = 0;
+      _numa_surv_hit[i] = 0;
+    }
+  }
+
   _dest[InCSetState::NotInCSet]    = InCSetState::NotInCSet;
   // The dest for Young is used when the objects are aged enough to
   // need to be moved to the next space.
@@ -72,6 +85,19 @@ G1ParScanThreadState::G1ParScanThreadState(G1CollectedHeap* g1h, uint queue_num,
 G1ParScanThreadState::~G1ParScanThreadState() {
   _g1_par_allocator->retire_alloc_buffers();
   delete _g1_par_allocator;
+  if (_numa_surv_requested != NULL) {
+    G1NUMA* numa = _g1h->numa();
+    for (uint i = 0; i < _num_numa_nodes; i++) {
+      if (_numa_surv_requested[i] > 0 || _numa_surv_hit[i] > 0) {
+        numa->copy_statistics(G1NUMAStats::LocalObjProcessAtCopyToSurv,
+                              i,
+                              _numa_surv_requested[i],
+                              _numa_surv_hit[i]);
+      }
+    }
+    FREE_C_HEAP_ARRAY(size_t, _numa_surv_requested, mtGC);
+    FREE_C_HEAP_ARRAY(size_t, _numa_surv_hit, mtGC);
+  }
   FREE_C_HEAP_ARRAY(size_t, _surviving_young_words_base, mtGC);
 }
 
@@ -162,7 +188,7 @@ void G1ParScanThreadState::trim_queue() {
 HeapWord* G1ParScanThreadState::allocate_in_next_plab(InCSetState const state,
                                                       InCSetState* dest,
                                                       size_t word_sz,
-                                                      AllocationContext_t const context) {
+                                                      uint const node_index) {
   assert(state.is_in_cset_or_humongous(), err_msg("Unexpected state: " CSETSTATE_FORMAT, state.value()));
   assert(dest->is_in_cset_or_humongous(), err_msg("Unexpected dest: " CSETSTATE_FORMAT, dest->value()));
 
@@ -170,7 +196,7 @@ HeapWord* G1ParScanThreadState::allocate_in_next_plab(InCSetState const state,
   // let's keep the logic here simple. We can generalize it when necessary.
   if (dest->is_young()) {
     HeapWord* const obj_ptr = _g1_par_allocator->allocate(InCSetState::Old,
-                                                          word_sz, context);
+                                                          word_sz, node_index);
     if (obj_ptr == NULL) {
       return NULL;
     }
@@ -190,8 +216,8 @@ HeapWord* G1ParScanThreadState::allocate_in_next_plab(InCSetState const state,
 void G1ParScanThreadState::report_promotion_event(InCSetState const dest_state,
                                                   oop const old, size_t word_sz, uint age,
                                                   HeapWord * const obj_ptr,
-                                                  AllocationContext_t context) const {
-  ParGCAllocBuffer* alloc_buf = _g1_par_allocator->alloc_buffer(dest_state, context);
+                                                  uint node_index) const {
+  ParGCAllocBuffer* alloc_buf = _g1_par_allocator->alloc_buffer(dest_state, node_index);
   if (alloc_buf->contains(obj_ptr)) {
     _g1h->_gc_tracer_stw->report_promotion_in_new_plab_event(old->klass(), word_sz, age,
                                                              dest_state.value() == InCSetState::Old,
@@ -222,18 +248,28 @@ oop G1ParScanThreadState::copy_to_survivor_space(InCSetState const state,
   const int young_index = from_region->young_index_in_cset()+1;
   assert( (from_region->is_young() && young_index >  0) ||
          (!from_region->is_young() && young_index == 0), "invariant" );
-  const AllocationContext_t context = from_region->allocation_context();
 
   uint age = 0;
   InCSetState dest_state = next_state(state, old_mark, age);
-  HeapWord* obj_ptr = _g1_par_allocator->plab_allocate(dest_state, word_sz, context);
+  uint node_index = G1NodeIndex::AnyNodeIndex;
+  if (dest_state.is_young()) {
+    node_index = from_region->node_index();
+    if (!_g1h->numa()->is_valid_node_index(node_index)) {
+      node_index = _g1h->numa()->index_of_address((HeapWord*)old);
+      if (!_g1h->numa()->is_valid_node_index(node_index)) {
+        node_index = 0;
+      }
+    }
+  }
+
+  HeapWord* obj_ptr = _g1_par_allocator->plab_allocate(dest_state, word_sz, node_index);
 
   // PLAB allocations should succeed most of the time, so we'll
   // normally check against NULL once and that's it.
   if (obj_ptr == NULL) {
-    obj_ptr = _g1_par_allocator->allocate_direct_or_new_plab(dest_state, word_sz, context);
+    obj_ptr = _g1_par_allocator->allocate_direct_or_new_plab(dest_state, word_sz, node_index);
     if (obj_ptr == NULL) {
-      obj_ptr = allocate_in_next_plab(state, &dest_state, word_sz, context);
+      obj_ptr = allocate_in_next_plab(state, &dest_state, word_sz, node_index);
       if (obj_ptr == NULL) {
         // This will either forward-to-self, or detect that someone else has
         // installed a forwarding pointer.
@@ -242,7 +278,7 @@ oop G1ParScanThreadState::copy_to_survivor_space(InCSetState const state,
     }
     if (_g1h->_gc_tracer_stw->should_report_promotion_events()) {
       // The events are checked individually as part of the actual commit
-      report_promotion_event(dest_state, old, word_sz, age, obj_ptr, context);
+      report_promotion_event(dest_state, old, word_sz, age, obj_ptr, node_index);
     }
   }
 
@@ -252,7 +288,7 @@ oop G1ParScanThreadState::copy_to_survivor_space(InCSetState const state,
   if (_g1h->evacuation_should_fail()) {
     // Doing this after all the allocation attempts also tests the
     // undo_allocation() method too.
-    _g1_par_allocator->undo_allocation(dest_state, obj_ptr, word_sz, context);
+    _g1_par_allocator->undo_allocation(dest_state, obj_ptr, word_sz, node_index);
     return _g1h->handle_evacuation_failure_par(this, old);
   }
 #endif // !PRODUCT
@@ -280,6 +316,13 @@ oop G1ParScanThreadState::copy_to_survivor_space(InCSetState const state,
         obj->set_mark(old_mark->set_age(age));
       }
       age_table()->add(age, word_sz);
+      if (_numa_surv_requested != NULL && node_index < _num_numa_nodes) {
+        HeapRegion* const to_region = _g1h->heap_region_containing_raw(obj_ptr);
+        _numa_surv_requested[node_index]++;
+        if (to_region->node_index() == node_index) {
+          _numa_surv_hit[node_index]++;
+        }
+      }
     } else {
       obj->set_mark(old_mark);
     }
@@ -314,7 +357,7 @@ oop G1ParScanThreadState::copy_to_survivor_space(InCSetState const state,
     }
     return obj;
   } else {
-    _g1_par_allocator->undo_allocation(dest_state, obj_ptr, word_sz, context);
+    _g1_par_allocator->undo_allocation(dest_state, obj_ptr, word_sz, node_index);
     return forward_ptr;
   }
 }

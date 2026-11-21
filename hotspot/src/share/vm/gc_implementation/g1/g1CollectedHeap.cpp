@@ -38,6 +38,7 @@
 #include "gc_implementation/g1/g1GCPhaseTimes.hpp"
 #include "gc_implementation/g1/g1Log.hpp"
 #include "gc_implementation/g1/g1MarkSweep.hpp"
+#include "gc_implementation/g1/g1NUMA.inline.hpp"
 #include "gc_implementation/g1/g1OopClosures.inline.hpp"
 #include "gc_implementation/g1/g1ParScanThreadState.inline.hpp"
 #include "gc_implementation/g1/g1RegionToSpaceMapper.hpp"
@@ -375,6 +376,30 @@ void G1RegionMappingChangedListener::on_commit(uint start_idx, size_t num_region
   // The from card cache is not the memory that is actually committed. So we cannot
   // take advantage of the zero_filled parameter.
   reset_from_card_cache(start_idx, num_regions);
+
+  G1CollectedHeap* g1h = G1CollectedHeap::heap();
+  G1NUMA* numa = g1h->numa();
+  if (numa->is_enabled()) {
+    size_t page_size = numa->page_size();
+    if (HeapRegion::GrainBytes >= page_size) {
+      for (uint i = start_idx; i < start_idx + num_regions; i++) {
+        numa->request_memory_on_node(g1h->bottom_addr_for_region(i),
+                                     HeapRegion::GrainBytes,
+                                     numa->preferred_node_index_for_index(i));
+      }
+    } else {
+      void* last_page = NULL;
+      for (uint i = start_idx; i < start_idx + num_regions; i++) {
+        void* page_addr = (void*)align_ptr_down(g1h->bottom_addr_for_region(i), page_size);
+        if (page_addr != last_page) {
+          numa->request_memory_on_node(page_addr,
+                                       page_size,
+                                       numa->preferred_node_index_for_index(i));
+          last_page = page_addr;
+        }
+      }
+    }
+  }
 }
 
 void G1CollectedHeap::push_dirty_cards_region(HeapRegion* hr)
@@ -505,7 +530,7 @@ G1CollectedHeap* G1CollectedHeap::_g1h;
 // Private methods.
 
 HeapRegion*
-G1CollectedHeap::new_region_try_secondary_free_list(bool is_old) {
+G1CollectedHeap::new_region_try_secondary_free_list(bool is_old, uint node_index) {
   MutexLockerEx x(SecondaryFreeList_lock, Mutex::_no_safepoint_check_flag);
   while (!_secondary_free_list.is_empty() || free_regions_coming()) {
     if (!_secondary_free_list.is_empty()) {
@@ -521,7 +546,7 @@ G1CollectedHeap::new_region_try_secondary_free_list(bool is_old) {
 
       assert(_hrm.num_free_regions() > 0, "if the secondary_free_list was not "
              "empty we should have moved at least one entry to the free_list");
-      HeapRegion* res = _hrm.allocate_free_region(is_old);
+      HeapRegion* res = _hrm.allocate_free_region(is_old, node_index);
       if (G1ConcRegionFreeingVerbose) {
         gclog_or_tty->print_cr("G1ConcRegionFreeing [region alloc] : "
                                "allocated " HR_FORMAT " from secondary_free_list",
@@ -543,33 +568,36 @@ G1CollectedHeap::new_region_try_secondary_free_list(bool is_old) {
   return NULL;
 }
 
-HeapRegion* G1CollectedHeap::new_region(size_t word_size, bool is_old, bool do_expand) {
+HeapRegion* G1CollectedHeap::new_region(size_t word_size, bool is_old, bool do_expand, uint node_index) {
   assert(!isHumongous(word_size) || word_size <= HeapRegion::GrainWords,
          "the only time we use this to allocate a humongous region is "
          "when we are allocating a single humongous region");
 
-  HeapRegion* res;
+  HeapRegion* res = NULL;
   if (G1StressConcRegionFreeing) {
     if (!_secondary_free_list.is_empty()) {
       if (G1ConcRegionFreeingVerbose) {
         gclog_or_tty->print_cr("G1ConcRegionFreeing [region alloc] : "
                                "forced to look at the secondary_free_list");
       }
-      res = new_region_try_secondary_free_list(is_old);
+      res = new_region_try_secondary_free_list(is_old, node_index);
       if (res != NULL) {
+        if (_numa->is_valid_node_index(node_index)) {
+          _numa->update_statistics(G1NUMAStats::NewRegionAlloc, node_index, res->node_index());
+        }
         return res;
       }
     }
   }
 
-  res = _hrm.allocate_free_region(is_old);
+  res = _hrm.allocate_free_region(is_old, node_index);
 
   if (res == NULL) {
     if (G1ConcRegionFreeingVerbose) {
       gclog_or_tty->print_cr("G1ConcRegionFreeing [region alloc] : "
                              "res == NULL, trying the secondary_free_list");
     }
-    res = new_region_try_secondary_free_list(is_old);
+    res = new_region_try_secondary_free_list(is_old, node_index);
   }
   if (res == NULL && do_expand && _expand_heap_after_alloc_failure) {
     // Currently, only attempts to allocate GC alloc regions set
@@ -583,15 +611,16 @@ HeapRegion* G1CollectedHeap::new_region(size_t word_size, bool is_old, bool do_e
                   ergo_format_reason("region allocation request failed")
                   ergo_format_byte("allocation request"),
                   word_size * HeapWordSize);
-    if (expand(word_size * HeapWordSize)) {
-      // Given that expand() succeeded in expanding the heap, and we
-      // always expand the heap by an amount aligned to the heap
-      // region size, the free list should in theory not be empty.
-      // In either case allocate_free_region() will check for NULL.
-      res = _hrm.allocate_free_region(is_old);
+    if (expand_single_region(node_index)) {
+      // Given that expand_single_region() succeeded in expanding the heap,
+      // allocate_free_region() will check for NULL.
+      res = _hrm.allocate_free_region(is_old, node_index);
     } else {
       _expand_heap_after_alloc_failure = false;
     }
+  }
+  if (res != NULL && _numa->is_valid_node_index(node_index)) {
+    _numa->update_statistics(G1NUMAStats::NewRegionAlloc, node_index, res->node_index());
   }
   return res;
 }
@@ -599,8 +628,7 @@ HeapRegion* G1CollectedHeap::new_region(size_t word_size, bool is_old, bool do_e
 HeapWord*
 G1CollectedHeap::humongous_obj_allocate_initialize_regions(uint first,
                                                            uint num_regions,
-                                                           size_t word_size,
-                                                           AllocationContext_t context) {
+                                                           size_t word_size) {
   assert(first != G1_NO_HRM_INDEX, "pre-condition");
   assert(isHumongous(word_size), "word_size should be humongous");
   assert(num_regions * HeapRegion::GrainWords >= word_size, "pre-condition");
@@ -652,14 +680,14 @@ G1CollectedHeap::humongous_obj_allocate_initialize_regions(uint first,
   // that there is a single object that starts at the bottom of the
   // first region.
   first_hr->set_startsHumongous(new_top, new_end);
-  first_hr->set_allocation_context(context);
+  first_hr->set_allocation_context(AllocationContext::system());
   // Then, if there are any, we will set up the "continues
   // humongous" regions.
   HeapRegion* hr = NULL;
   for (uint i = first + 1; i < last; ++i) {
     hr = region_at(i);
     hr->set_continuesHumongous(first_hr);
-    hr->set_allocation_context(context);
+    hr->set_allocation_context(AllocationContext::system());
   }
   // If we have "continues humongous" regions (hr != NULL), then the
   // end of the last one should match new_end.
@@ -735,7 +763,7 @@ G1CollectedHeap::humongous_obj_allocate_initialize_regions(uint first,
 // If could fit into free regions w/o expansion, try.
 // Otherwise, if can expand, do so.
 // Otherwise, if using ex regions might help, try with ex given back.
-HeapWord* G1CollectedHeap::humongous_obj_allocate(size_t word_size, AllocationContext_t context) {
+HeapWord* G1CollectedHeap::humongous_obj_allocate(size_t word_size) {
   assert_heap_locked_or_at_safepoint(true /* should_be_vm_thread */);
 
   verify_region_sets_optional();
@@ -747,7 +775,7 @@ HeapWord* G1CollectedHeap::humongous_obj_allocate(size_t word_size, AllocationCo
     // Only one region to allocate, try to use a fast path by directly allocating
     // from the free lists. Do not try to expand here, we will potentially do that
     // later.
-    HeapRegion* hr = new_region(word_size, true /* is_old */, false /* do_expand */);
+    HeapRegion* hr = new_region(word_size, true /* is_old */, false /* do_expand */, _numa->next_node_index());
     if (hr != NULL) {
       first = hr->hrm_index();
     }
@@ -804,8 +832,7 @@ HeapWord* G1CollectedHeap::humongous_obj_allocate(size_t word_size, AllocationCo
 
   HeapWord* result = NULL;
   if (first != G1_NO_HRM_INDEX) {
-    result = humongous_obj_allocate_initialize_regions(first, obj_regions,
-                                                       word_size, context);
+    result = humongous_obj_allocate_initialize_regions(first, obj_regions, word_size);
     assert(result != NULL, "it should always return a valid result");
 
     // A successful humongous object allocation changes the used space
@@ -849,7 +876,7 @@ G1CollectedHeap::mem_allocate(size_t word_size,
 
     // Create the garbage collection operation...
     VM_G1CollectForAllocation op(gc_count_before, word_size);
-    op.set_allocation_context(AllocationContext::current());
+    op.set_node_index(_numa->index_of_current_thread());
 
     // ...and get the VM thread to execute it.
     VMThread::execute(&op);
@@ -886,7 +913,7 @@ G1CollectedHeap::mem_allocate(size_t word_size,
 }
 
 HeapWord* G1CollectedHeap::attempt_allocation_slow(size_t word_size,
-                                                   AllocationContext_t context,
+                                                   uint node_index,
                                                    uint* gc_count_before_ret,
                                                    uint* gclocker_retry_count_ret) {
   // Make sure you read the note in attempt_allocation_humongous().
@@ -907,24 +934,28 @@ HeapWord* G1CollectedHeap::attempt_allocation_slow(size_t word_size,
     bool should_try_gc;
     uint gc_count_before;
 
+    if (try_count > 1) {
+      node_index = _numa->index_of_current_thread();
+    }
+
     {
       MutexLockerEx x(Heap_lock);
-      result = _allocator->mutator_alloc_region(context)->attempt_allocation_locked(word_size,
-                                                                                    false /* bot_updates */);
+      result = _allocator->mutator_alloc_region(node_index)->attempt_allocation_locked(word_size,
+                                                                                       false /* bot_updates */);
       if (result != NULL) {
         return result;
       }
 
       // If we reach here, attempt_allocation_locked() above failed to
       // allocate a new region. So the mutator alloc region should be NULL.
-      assert(_allocator->mutator_alloc_region(context)->get() == NULL, "only way to get here");
+      assert(_allocator->mutator_alloc_region(node_index)->get() == NULL, "only way to get here");
 
       if (GC_locker::is_active_and_needs_gc()) {
         if (g1_policy()->can_expand_young_list()) {
           // No need for an ergo verbose message here,
           // can_expand_young_list() does this when it returns true.
-          result = _allocator->mutator_alloc_region(context)->attempt_allocation_force(word_size,
-                                                                                       false /* bot_updates */);
+          result = _allocator->mutator_alloc_region(node_index)->attempt_allocation_force(word_size,
+                                                                                          false /* bot_updates */);
           if (result != NULL) {
             return result;
           }
@@ -949,7 +980,7 @@ HeapWord* G1CollectedHeap::attempt_allocation_slow(size_t word_size,
     if (should_try_gc) {
       bool succeeded;
       result = do_collection_pause(word_size, gc_count_before, &succeeded,
-                                   GCCause::_g1_inc_collection_pause);
+                                   GCCause::_g1_inc_collection_pause, node_index);
       if (result != NULL) {
         assert(succeeded, "only way to get back a non-NULL result");
         return result;
@@ -984,8 +1015,8 @@ HeapWord* G1CollectedHeap::attempt_allocation_slow(size_t word_size,
     // first attempt (without holding the Heap_lock) here and the
     // follow-on attempt will be at the start of the next loop
     // iteration (after taking the Heap_lock).
-    result = _allocator->mutator_alloc_region(context)->attempt_allocation(word_size,
-                                                                           false /* bot_updates */);
+    result = _allocator->mutator_alloc_region(node_index)->attempt_allocation(word_size,
+                                                                              false /* bot_updates */);
     if (result != NULL) {
       return result;
     }
@@ -1045,7 +1076,7 @@ HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size,
       // Given that humongous objects are not allocated in young
       // regions, we'll first try to do the allocation without doing a
       // collection hoping that there's enough space in the heap.
-      result = humongous_obj_allocate(word_size, AllocationContext::current());
+      result = humongous_obj_allocate(word_size);
       if (result != NULL) {
         return result;
       }
@@ -1121,18 +1152,18 @@ HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size,
 }
 
 HeapWord* G1CollectedHeap::attempt_allocation_at_safepoint(size_t word_size,
-                                                           AllocationContext_t context,
+                                                           uint node_index,
                                                            bool expect_null_mutator_alloc_region) {
   assert_at_safepoint(true /* should_be_vm_thread */);
-  assert(_allocator->mutator_alloc_region(context)->get() == NULL ||
-                                             !expect_null_mutator_alloc_region,
-         "the current alloc region was unexpectedly found to be non-NULL");
 
   if (!isHumongous(word_size)) {
-    return _allocator->mutator_alloc_region(context)->attempt_allocation_locked(word_size,
+    assert(_allocator->mutator_alloc_region(node_index)->get() == NULL ||
+                                               !expect_null_mutator_alloc_region,
+           "the current alloc region was unexpectedly found to be non-NULL");
+    return _allocator->mutator_alloc_region(node_index)->attempt_allocation_locked(word_size,
                                                       false /* bot_updates */);
   } else {
-    HeapWord* result = humongous_obj_allocate(word_size, context);
+    HeapWord* result = humongous_obj_allocate(word_size);
     if (result != NULL && g1_policy()->need_to_start_conc_mark("STW humongous allocation")) {
       g1_policy()->set_initiate_conc_mark_if_possible();
     }
@@ -1332,7 +1363,7 @@ bool G1CollectedHeap::do_collection(bool explicit_gc,
       concurrent_mark()->abort();
 
       // Make sure we'll choose a new allocation region afterwards.
-      _allocator->release_mutator_alloc_region();
+      _allocator->release_mutator_alloc_regions();
       _allocator->abandon_gc_alloc_regions();
       g1_rem_set()->cleanupHRRS();
 
@@ -1356,12 +1387,8 @@ bool G1CollectedHeap::do_collection(bool explicit_gc,
       // G1CollectedHeap::ref_processing_init() about
       // how reference processing currently works in G1.
 
-      // Temporarily make discovery by the STW ref processor single threaded (non-MT).
-      ReferenceProcessorMTDiscoveryMutator stw_rp_disc_ser(ref_processor_stw(), false);
-
-      // Temporarily clear the STW ref processor's _is_alive_non_header field.
-      ReferenceProcessorIsAliveMutator stw_rp_is_alive_null(ref_processor_stw(), NULL);
-
+      // G1FullCollector's G1FullGCScope configures MT discovery and the
+      // bitmap is_alive closure on ref_processor_stw().
       ref_processor_stw()->enable_discovery(true /*verify_disabled*/, true /*verify_no_refs*/);
       ref_processor_stw()->setup_policy(do_clear_all_soft_refs);
 
@@ -1508,7 +1535,7 @@ bool G1CollectedHeap::do_collection(bool explicit_gc,
 
       clear_cset_fast_test();
 
-      _allocator->init_mutator_alloc_region();
+      _allocator->init_mutator_alloc_regions();
 
       double end = os::elapsedTime();
       g1_policy()->record_full_collection_end();
@@ -1556,7 +1583,7 @@ void G1CollectedHeap::do_full_collection(bool clear_all_soft_refs) {
 // This code is mostly copied from TenuredGeneration.
 void
 G1CollectedHeap::
-resize_if_necessary_after_full_collection(size_t word_size) {
+resize_heap_if_necessary(size_t word_size, bool after_full_gc) {
   // Include the current allocation, if any, and bytes that will be
   // pre-allocated to support collections, as "used".
   const size_t used_after_gc = used();
@@ -1610,7 +1637,7 @@ resize_if_necessary_after_full_collection(size_t word_size) {
   // we'll try to make the capacity smaller than it, not greater).
   maximum_desired_capacity =  MAX2(maximum_desired_capacity, min_heap_size);
 
-  if (capacity_after_gc < minimum_desired_capacity) {
+  if (after_full_gc && capacity_after_gc < minimum_desired_capacity) {
     // Don't expand unless it's significant
     size_t expand_bytes = minimum_desired_capacity - capacity_after_gc;
     ergo_verbose4(ErgoHeapSizing,
@@ -1628,23 +1655,59 @@ resize_if_necessary_after_full_collection(size_t word_size) {
   } else if (capacity_after_gc > maximum_desired_capacity) {
     // Capacity too large, compute shrinking size
     size_t shrink_bytes = capacity_after_gc - maximum_desired_capacity;
-    ergo_verbose4(ErgoHeapSizing,
-                  "attempt heap shrinking",
-                  ergo_format_reason("capacity higher than "
-                                     "max desired capacity after Full GC")
-                  ergo_format_byte("capacity")
-                  ergo_format_byte("occupancy")
-                  ergo_format_byte_perc("max desired capacity"),
-                  capacity_after_gc, used_after_gc,
-                  maximum_desired_capacity, (double) MaxHeapFreeRatio);
+    if (after_full_gc) {
+      ergo_verbose4(ErgoHeapSizing,
+                    "attempt heap shrinking",
+                    ergo_format_reason("capacity higher than "
+                                       "max desired capacity after Full GC")
+                    ergo_format_byte("capacity")
+                    ergo_format_byte("occupancy")
+                    ergo_format_byte_perc("max desired capacity"),
+                    capacity_after_gc, used_after_gc,
+                    maximum_desired_capacity, (double) MaxHeapFreeRatio);
+    } else {
+      ergo_verbose4(ErgoHeapSizing,
+                    "attempt heap shrinking",
+                    ergo_format_reason("capacity higher than "
+                                       "max desired capacity after Concurrent Mark")
+                    ergo_format_byte("capacity")
+                    ergo_format_byte("occupancy")
+                    ergo_format_byte_perc("max desired capacity"),
+                    capacity_after_gc, used_after_gc,
+                    maximum_desired_capacity, (double) MaxHeapFreeRatio);
+    }
     shrink(shrink_bytes);
+  }
+}
+
+void
+G1CollectedHeap::
+resize_if_necessary_after_full_collection(size_t word_size) {
+  resize_heap_if_necessary(word_size, true /* after_full_gc */);
+}
+
+void G1CollectedHeap::resize_heap_after_conc_mark() {
+  assert_at_safepoint(true /* should_be_vm_thread */);
+  if (concurrent_mark()->has_aborted()) {
+    return;
+  }
+  assert(!free_regions_coming(), "completeCleanup must have finished");
+  size_t cap_before = capacity();
+  resize_heap_if_necessary(0 /* word_size */, false /* after_full_gc */);
+  if (capacity() != cap_before) {
+    g1mm()->update_sizes();
+    MemoryService::track_memory_usage();
+    Universe::update_heap_info_at_gc();
+    if (G1Log::fine()) {
+      print_size_transition(gclog_or_tty, used(), used(), capacity());
+    }
   }
 }
 
 
 HeapWord*
 G1CollectedHeap::satisfy_failed_allocation(size_t word_size,
-                                           AllocationContext_t context,
+                                           uint node_index,
                                            bool* succeeded) {
   assert_at_safepoint(true /* should_be_vm_thread */);
 
@@ -1652,7 +1715,7 @@ G1CollectedHeap::satisfy_failed_allocation(size_t word_size,
   // Let's attempt the allocation first.
   HeapWord* result =
     attempt_allocation_at_safepoint(word_size,
-                                    context,
+                                    node_index,
                                     false /* expect_null_mutator_alloc_region */);
   if (result != NULL) {
     assert(*succeeded, "sanity");
@@ -1663,7 +1726,7 @@ G1CollectedHeap::satisfy_failed_allocation(size_t word_size,
   // incremental pauses.  Therefore, at least for now, we'll favor
   // expansion over collection.  (This might change in the future if we can
   // do something smarter than full collection to satisfy a failed alloc.)
-  result = expand_and_allocate(word_size, context);
+  result = expand_and_allocate(word_size, node_index);
   if (result != NULL) {
     assert(*succeeded, "sanity");
     return result;
@@ -1680,7 +1743,7 @@ G1CollectedHeap::satisfy_failed_allocation(size_t word_size,
 
   // Retry the allocation
   result = attempt_allocation_at_safepoint(word_size,
-                                           context,
+                                           node_index,
                                            true /* expect_null_mutator_alloc_region */);
   if (result != NULL) {
     assert(*succeeded, "sanity");
@@ -1698,7 +1761,7 @@ G1CollectedHeap::satisfy_failed_allocation(size_t word_size,
 
   // Retry the allocation once more
   result = attempt_allocation_at_safepoint(word_size,
-                                           context,
+                                           node_index,
                                            true /* expect_null_mutator_alloc_region */);
   if (result != NULL) {
     assert(*succeeded, "sanity");
@@ -1721,7 +1784,7 @@ G1CollectedHeap::satisfy_failed_allocation(size_t word_size,
 // successful, perform the allocation and return the address of the
 // allocated block, or else "NULL".
 
-HeapWord* G1CollectedHeap::expand_and_allocate(size_t word_size, AllocationContext_t context) {
+HeapWord* G1CollectedHeap::expand_and_allocate(size_t word_size, uint node_index) {
   assert_at_safepoint(true /* should_be_vm_thread */);
 
   verify_region_sets_optional();
@@ -1736,10 +1799,29 @@ HeapWord* G1CollectedHeap::expand_and_allocate(size_t word_size, AllocationConte
     _hrm.verify_optional();
     verify_region_sets_optional();
     return attempt_allocation_at_safepoint(word_size,
-                                           context,
+                                           node_index,
                                            false /* expect_null_mutator_alloc_region */);
   }
   return NULL;
+}
+
+bool G1CollectedHeap::expand_single_region(uint node_index) {
+  if (is_maximal_no_gc()) {
+    ergo_verbose0(ErgoHeapSizing,
+                  "did not expand the heap",
+                  ergo_format_reason("heap already fully expanded"));
+    return false;
+  }
+
+  uint expanded_by = _hrm.expand_on_preferred_node(node_index);
+  if (expanded_by == 0) {
+    ergo_verbose0(ErgoHeapSizing,
+                  "did not expand the heap",
+                  ergo_format_reason("heap expansion operation failed"));
+    return false;
+  }
+  g1_policy()->record_new_heap_size(num_regions());
+  return true;
 }
 
 bool G1CollectedHeap::expand(size_t expand_bytes) {
@@ -1788,7 +1870,12 @@ void G1CollectedHeap::shrink_helper(size_t shrink_bytes) {
     ReservedSpace::page_align_size_down(shrink_bytes);
   aligned_shrink_bytes = align_size_down(aligned_shrink_bytes,
                                          HeapRegion::GrainBytes);
-  uint num_regions_to_remove = (uint)(shrink_bytes / HeapRegion::GrainBytes);
+  uint num_regions_to_remove = (uint)(aligned_shrink_bytes / HeapRegion::GrainBytes);
+  if (_hrm.length() > 1) {
+    num_regions_to_remove = MIN2(num_regions_to_remove, _hrm.length() - 1);
+  } else {
+    num_regions_to_remove = 0;
+  }
 
   uint num_regions_removed = _hrm.shrink_by(num_regions_to_remove);
   size_t shrunk_bytes = num_regions_removed * HeapRegion::GrainBytes;
@@ -1809,12 +1896,14 @@ void G1CollectedHeap::shrink_helper(size_t shrink_bytes) {
 }
 
 void G1CollectedHeap::shrink(size_t shrink_bytes) {
+  append_secondary_free_list_if_not_empty_with_lock();
   verify_region_sets_optional();
 
-  // We should only reach here at the end of a Full GC which means we
-  // should not not be holding to any GC alloc regions. The method
-  // below will make sure of that and do any remaining clean up.
-  _allocator->abandon_gc_alloc_regions();
+  // During a Full GC we should not be holding on to any GC alloc regions;
+  // during a concurrent-mark shrink, preserve _retained_old_gc_alloc_region.
+  if (full_collection()) {
+    _allocator->abandon_gc_alloc_regions();
+  }
 
   // Instead of tearing down / rebuilding the free lists here, we
   // could instead use the remove_all_pending() method on free_list to
@@ -1822,6 +1911,7 @@ void G1CollectedHeap::shrink(size_t shrink_bytes) {
   tear_down_region_sets(true /* free_list_only */);
   shrink_helper(shrink_bytes);
   rebuild_region_sets(true /* free_list_only */);
+  _cg1r->hot_card_cache()->purge_uncommitted_or_free();
 
   _hrm.verify_optional();
   verify_region_sets_optional();
@@ -1836,6 +1926,7 @@ void G1CollectedHeap::shrink(size_t shrink_bytes) {
 
 G1CollectedHeap::G1CollectedHeap(G1CollectorPolicy* policy_) :
   SharedHeap(policy_),
+  _numa(G1NUMA::create()),
   _g1_policy(policy_),
   _dirty_card_queue_set(false),
   _into_cset_dirty_card_queue_set(false),
@@ -1856,6 +1947,7 @@ G1CollectedHeap::G1CollectedHeap(G1CollectorPolicy* policy_) :
   _humongous_reclaim_candidates(),
   _has_humongous_reclaim_candidates(false),
   _free_regions_coming(false),
+  _time_of_last_gc_ms(0),
   _young_list(new YoungList(this)),
   _gc_time_stamp(0),
   _survivor_plab_stats(YoungPLABSize, PLABWeight),
@@ -1995,10 +2087,12 @@ jint G1CollectedHeap::initialize() {
   // Carve out the G1 part of the heap.
 
   ReservedSpace g1_rs = heap_rs.first_part(max_byte_size);
+  size_t page_size = UseLargePages ? os::large_page_size() : os::vm_page_size();
+  _numa->set_region_info(HeapRegion::GrainBytes, page_size);
   G1RegionToSpaceMapper* heap_storage =
     G1RegionToSpaceMapper::create_mapper(g1_rs,
                                          g1_rs.size(),
-                                         UseLargePages ? os::large_page_size() : os::vm_page_size(),
+                                         page_size,
                                          HeapRegion::GrainBytes,
                                          1,
                                          mtJavaHeap);
@@ -2125,13 +2219,15 @@ jint G1CollectedHeap::initialize() {
   dummy_region->set_top(dummy_region->end());
   G1AllocRegion::setup(this, dummy_region);
 
-  _allocator->init_mutator_alloc_region();
+  _allocator->init_mutator_alloc_regions();
 
   // Do create of the monitoring and management support so that
   // values in the heap have been properly initialized.
   _g1mm = new G1MonitoringSupport(this);
 
   G1StringDedup::initialize();
+
+  update_time_of_last_gc();
 
   return JNI_OK;
 }
@@ -2304,29 +2400,12 @@ public:
         break;
       }
     }
-    if (r->is_young()) {
+    if (r->is_free() || r->is_young() || r->in_collection_set()) {
       return false;
     }
     const intptr_t clean_row = (intptr_t)-1;
     jbyte* start_card = (jbyte*)_ct_bs->byte_for_const(r->bottom());
     jbyte* end_card = (jbyte*)_ct_bs->byte_for_const(r->end() - 1) + 1;
-    if (r->in_collection_set() || r->is_free()) {
-      jbyte* cur = start_card;
-      while (cur < end_card) {
-        if (((uintptr_t)cur & (sizeof(intptr_t) - 1)) == 0 &&
-            (cur + sizeof(intptr_t) <= end_card)) {
-          if (*(intptr_t*)cur == clean_row) {
-            cur += sizeof(intptr_t);
-            continue;
-          }
-        }
-        if (*cur != CardTableModRefBS::clean_card_val()) {
-          *cur = CardTableModRefBS::clean_card_val();
-        }
-        cur++;
-      }
-      return false;
-    }
     jbyte* cur = start_card;
     while (cur < end_card) {
       if (((uintptr_t)cur & (sizeof(intptr_t) - 1)) == 0 &&
@@ -2406,6 +2485,7 @@ bool G1CollectedHeap::should_do_concurrent_full_gc(GCCause::Cause cause) {
   switch (cause) {
     case GCCause::_gc_locker:               return GCLockerInvokesConcurrent;
     case GCCause::_java_lang_system_gc:     return ExplicitGCInvokesConcurrent;
+    case GCCause::_g1_periodic_collection:  return G1PeriodicGCInvokesConcurrent;
     case GCCause::_g1_humongous_allocation: return true;
     case GCCause::_update_allocation_context_stats_inc: return true;
     case GCCause::_wb_conc_mark:            return true;
@@ -2422,8 +2502,7 @@ void G1CollectedHeap::allocate_dummy_regions() {
 
   for (uintx i = 0; i < G1DummyRegionsPerGC; ++i) {
     // Let's use the existing mechanism for the allocation
-    HeapWord* dummy_obj = humongous_obj_allocate(word_size,
-                                                 AllocationContext::system());
+    HeapWord* dummy_obj = humongous_obj_allocate(word_size);
     if (dummy_obj != NULL) {
       MemRegion mr(dummy_obj, word_size);
       CollectedHeap::fill_with_object(mr);
@@ -2514,6 +2593,7 @@ void G1CollectedHeap::register_concurrent_cycle_end() {
     _concurrent_cycle_started = false;
     _heap_summary_sent = false;
   }
+  update_time_of_last_gc();
 }
 
 void G1CollectedHeap::trace_heap_after_concurrent_cycle() {
@@ -2576,7 +2656,7 @@ void G1CollectedHeap::collect(GCCause::Cause cause) {
                                  true,  /* should_initiate_conc_mark */
                                  g1_policy()->max_pause_time_ms(),
                                  cause);
-      op.set_allocation_context(AllocationContext::current());
+      op.set_node_index(G1NodeIndex::AnyNodeIndex);
 
       VMThread::execute(&op);
       if (!op.pause_succeeded()) {
@@ -2984,7 +3064,8 @@ size_t G1CollectedHeap::unsafe_max_tlab_alloc(Thread* ignored) const {
   // since we can't allow tlabs to grow big enough to accommodate
   // humongous objects.
 
-  HeapRegion* hr = _allocator->mutator_alloc_region(AllocationContext::current())->get();
+  uint node_index = _numa->index_of_current_thread();
+  HeapRegion* hr = _allocator->mutator_alloc_region(node_index)->get();
   size_t max_tlab = max_tlab_size() * wordSize;
   if (hr == NULL) {
     return max_tlab;
@@ -2997,9 +3078,84 @@ size_t G1CollectedHeap::max_capacity() const {
   return _hrm.reserved().byte_size();
 }
 
+void G1CollectedHeap::update_time_of_last_gc() {
+  jlong now_ms = (jlong)((double)os::elapsed_counter() * 1000.0 / (double)os::elapsed_frequency());
+  OrderAccess::release_store(&_time_of_last_gc_ms, now_ms);
+}
+
 jlong G1CollectedHeap::millis_since_last_gc() {
-  // assert(false, "NYI");
-  return 0;
+  jlong last_ms = OrderAccess::load_acquire(&_time_of_last_gc_ms);
+  jlong now_ms = (jlong)((double)os::elapsed_counter() * 1000.0 / (double)os::elapsed_frequency());
+  jlong ret = now_ms - last_ms;
+  return ret > 0 ? ret : 0;
+}
+
+bool G1CollectedHeap::should_start_periodic_gc() {
+  const uintx interval_ms = G1PeriodicGCInterval;
+  if (interval_ms == 0) {
+    return false;
+  }
+  // SurrogateLockerThread is created right after set_init_completed().
+  if (ConcurrentMarkThread::slt() == NULL) {
+    return false;
+  }
+  if (concurrent_mark()->cmThread()->during_cycle()) {
+    return false;
+  }
+  if (GC_locker::is_active_and_needs_gc()) {
+    return false;
+  }
+  jlong time_since_last_gc = millis_since_last_gc();
+  if (time_since_last_gc < 0 || (uintx)time_since_last_gc < interval_ms) {
+    return false;
+  }
+  if (G1PeriodicGCSystemLoadThreshold > 0.0) {
+    double loadavg[1] = { -1.0 };
+    if (os::loadavg(loadavg, 1) == -1 || loadavg[0] > G1PeriodicGCSystemLoadThreshold) {
+      if (G1Log::fine()) {
+        gclog_or_tty->print_cr("Periodic GC skipped due to high system load (%.2f > %.2f)",
+                               loadavg[0], G1PeriodicGCSystemLoadThreshold);
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+void G1CollectedHeap::try_collect_periodic() {
+  uint gc_count_before;
+  uint full_gc_count_before;
+  {
+    MutexLockerEx ml(Heap_lock, Mutex::_no_safepoint_check_flag);
+    gc_count_before = total_collections();
+    full_gc_count_before = total_full_collections();
+  }
+  if (should_do_concurrent_full_gc(GCCause::_g1_periodic_collection)) {
+    VM_G1IncCollectionPause op(gc_count_before,
+                               0,     /* word_size */
+                               true,  /* should_initiate_conc_mark */
+                               g1_policy()->max_pause_time_ms(),
+                               GCCause::_g1_periodic_collection);
+    op.set_node_index(G1NodeIndex::AnyNodeIndex);
+    VMThread::execute(&op);
+  } else {
+    VM_G1CollectFull op(gc_count_before,
+                        full_gc_count_before,
+                        GCCause::_g1_periodic_collection);
+    VMThread::execute(&op);
+  }
+}
+
+void G1CollectedHeap::check_for_periodic_gc() {
+  assert_heap_not_locked_and_not_at_safepoint();
+  if (!should_start_periodic_gc()) {
+    return;
+  }
+  if (G1Log::fine()) {
+    gclog_or_tty->print_cr("Triggering periodic GC (%s)",
+                           G1PeriodicGCInvokesConcurrent ? "concurrent" : "full");
+  }
+  try_collect_periodic();
 }
 
 void G1CollectedHeap::prepare_for_verify() {
@@ -3536,6 +3692,9 @@ void G1CollectedHeap::print_on(outputStream* st) const {
   st->print("%u survivors (" SIZE_FORMAT "K)", survivor_regions,
             (size_t) survivor_regions * HeapRegion::GrainBytes / K);
   st->cr();
+  if (UseNUMA && NUMAStats) {
+    _numa->print_on(st);
+  }
   MetaspaceAux::print_on(st);
 }
 
@@ -3721,7 +3880,8 @@ void G1CollectedHeap::gc_epilogue(bool full) {
 HeapWord* G1CollectedHeap::do_collection_pause(size_t word_size,
                                                uint gc_count_before,
                                                bool* succeeded,
-                                               GCCause::Cause gc_cause) {
+                                               GCCause::Cause gc_cause,
+                                               uint node_index) {
   assert_heap_not_locked_and_not_at_safepoint();
   g1_policy()->record_stop_world_start();
   VM_G1IncCollectionPause op(gc_count_before,
@@ -3730,7 +3890,7 @@ HeapWord* G1CollectedHeap::do_collection_pause(size_t word_size,
                              g1_policy()->max_pause_time_ms(),
                              gc_cause);
 
-  op.set_allocation_context(AllocationContext::current());
+  op.set_node_index(node_index);
   VMThread::execute(&op);
 
   HeapWord* result = op.result();
@@ -3868,10 +4028,12 @@ class RegisterHumongousWithInCSetFastTestClosure : public HeapRegionClosure {
         size_t card_index;
         while (hrrs.has_next(card_index)) {
           jbyte* card_ptr = (jbyte*)bs->byte_for_index(card_index);
-          // The remembered set might contain references to already freed
-          // regions. Filter out such entries to avoid failing card table
-          // verification.
-          if (!g1h->heap_region_containing(bs->addr_for(card_ptr))->is_free()) {
+          // The remembered set might contain references to already freed or
+          // uncommitted regions. Filter out such entries to avoid failing
+          // card table verification or faulting on uncommitted card pages.
+          HeapWord* card_addr = bs->addr_for(card_ptr);
+          if (g1h->is_in_committed(card_addr) &&
+              !g1h->heap_region_containing(card_addr)->is_free()) {
             if (*card_ptr != CardTableModRefBS::dirty_card_val()) {
               *card_ptr = CardTableModRefBS::dirty_card_val();
               _dcq.enqueue(card_ptr);
@@ -4174,7 +4336,7 @@ G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
 
         // Forget the current alloc region (we might even choose it to be part
         // of the collection set!).
-        _allocator->release_mutator_alloc_region();
+        _allocator->release_mutator_alloc_regions();
 
         // We should call this after we retire the mutator alloc
         // region(s) so that all the ALLOC / RETIRE events are generated
@@ -4332,7 +4494,7 @@ G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
         g1_policy()->print_collection_set(g1_policy()->inc_cset_head(), gclog_or_tty);
 #endif // YOUNG_LIST_VERBOSE
 
-        _allocator->init_mutator_alloc_region();
+        _allocator->init_mutator_alloc_regions();
 
         {
           size_t expand_bytes = g1_policy()->expansion_amount();
@@ -6010,8 +6172,11 @@ void G1CollectedHeap::free_region(HeapRegion* hr,
   // (since we don't refine cards in young regions).
   if (!hr->is_young()) {
     _cg1r->hot_card_cache()->reset_card_counts(hr);
-    g1_barrier_set()->clear(MemRegion(hr->bottom(), hr->end()));
   }
+  // Unconditionally clear the card table (including freed survivor regions)
+  // so every free region enters _free_list with clean (-1) cards for JEP 522
+  // write barriers and safe concurrent skipping in G1ScanDirtyCardsRegionClosure.
+  g1_barrier_set()->clear(MemRegion(hr->bottom(), hr->end()));
   hr->hr_clear(par, true /* clear_space */, locked /* locked */);
   free_list->add_ordered(hr);
 }
@@ -6749,6 +6914,8 @@ public:
     }
 
     if (r->is_empty()) {
+      assert(!_free_list_only || r->is_free(),
+             err_msg("Region %u is empty but not free (type: %s)", r->hrm_index(), r->get_type_str()));
       // Add free regions to the free list
       r->set_free();
       r->set_allocation_context(AllocationContext::system());
@@ -6790,10 +6957,11 @@ void G1CollectedHeap::rebuild_region_sets(bool free_list_only) {
   if (!free_list_only) {
     _allocator->set_used(cl.total_used());
   }
-  assert(_allocator->used_unlocked() == recalculate_used(),
-         err_msg("inconsistent _allocator->used_unlocked(), "
-                 "value: " SIZE_FORMAT " recalculated: " SIZE_FORMAT,
-                 _allocator->used_unlocked(), recalculate_used()));
+  assert((free_list_only ? used() : _allocator->used_unlocked()) == recalculate_used(),
+         err_msg("inconsistent %s, value: " SIZE_FORMAT " recalculated: " SIZE_FORMAT,
+                 free_list_only ? "used()" : "_allocator->used_unlocked()",
+                 free_list_only ? used() : _allocator->used_unlocked(),
+                 recalculate_used()));
 }
 
 void G1CollectedHeap::set_refine_cte_cl_concurrency(bool concurrent) {
@@ -6811,7 +6979,8 @@ bool G1CollectedHeap::is_in_closed_subset(const void* p) const {
 // Methods for the mutator alloc region
 
 HeapRegion* G1CollectedHeap::new_mutator_alloc_region(size_t word_size,
-                                                      bool force) {
+                                                      bool force,
+                                                      uint node_index) {
   assert_heap_locked_or_at_safepoint(true /* should_be_vm_thread */);
   assert(!force || g1_policy()->can_expand_young_list(),
          "if force is true we should be able to expand the young list");
@@ -6819,7 +6988,8 @@ HeapRegion* G1CollectedHeap::new_mutator_alloc_region(size_t word_size,
   if (force || !young_list_full) {
     HeapRegion* new_alloc_region = new_region(word_size,
                                               false /* is_old */,
-                                              false /* do_expand */);
+                                              false /* do_expand */,
+                                              node_index);
     if (new_alloc_region != NULL) {
       set_region_short_lived_locked(new_alloc_region);
       _hr_printer.alloc(new_alloc_region, G1HRPrinter::Eden, young_list_full);
@@ -6864,14 +7034,16 @@ void G1CollectedHeap::set_par_threads() {
 
 HeapRegion* G1CollectedHeap::new_gc_alloc_region(size_t word_size,
                                                  uint count,
-                                                 InCSetState dest) {
+                                                 InCSetState dest,
+                                                 uint node_index) {
   assert(FreeList_lock->owned_by_self(), "pre-condition");
 
   if (count < g1_policy()->max_regions(dest)) {
     const bool is_survivor = (dest.is_young());
     HeapRegion* new_alloc_region = new_region(word_size,
                                               !is_survivor,
-                                              true /* do_expand */);
+                                              true /* do_expand */,
+                                              node_index);
     if (new_alloc_region != NULL) {
       // We really only need to do this for old regions given that we
       // should never scan survivors. But it doesn't hurt to do it

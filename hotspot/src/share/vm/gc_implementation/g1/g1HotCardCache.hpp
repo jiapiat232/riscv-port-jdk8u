@@ -127,6 +127,10 @@ class G1HotCardCache: public CHeapObj<mtGC> {
     }
   }
 
+  // Removes cached cards belonging to uncommitted or free regions while
+  // keeping remaining entries densely packed from index 0 (drain() stops at NULL).
+  void purge_uncommitted_or_free();
+
   // Zeros the values in the card counts table for entire committed heap
   void reset_card_counts();
 

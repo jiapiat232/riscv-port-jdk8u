@@ -200,7 +200,7 @@ void G1PageBasedVirtualSpace::pretouch_internal(size_t start_page, size_t end_pa
   os::pretouch_memory(page_start(start_page), bounded_end_addr(end_page));
 }
 
-bool G1PageBasedVirtualSpace::commit(size_t start_page, size_t size_in_pages) {
+bool G1PageBasedVirtualSpace::commit(size_t start_page, size_t size_in_pages, bool pretouch) {
   // We need to make sure to commit all pages covered by the given area.
   guarantee(is_area_uncommitted(start_page, size_in_pages), "Specified area is not uncommitted");
 
@@ -218,10 +218,16 @@ bool G1PageBasedVirtualSpace::commit(size_t start_page, size_t size_in_pages) {
   }
   _committed.set_range(start_page, end_page);
 
-  if (AlwaysPreTouch) {
+  if (pretouch && AlwaysPreTouch) {
     pretouch_internal(start_page, end_page);
   }
   return zero_filled;
+}
+
+void G1PageBasedVirtualSpace::pretouch(size_t start_page, size_t size_in_pages) {
+  if (AlwaysPreTouch && size_in_pages > 0) {
+    pretouch_internal(start_page, start_page + size_in_pages);
+  }
 }
 
 void G1PageBasedVirtualSpace::uncommit_internal(size_t start_page, size_t end_page) {

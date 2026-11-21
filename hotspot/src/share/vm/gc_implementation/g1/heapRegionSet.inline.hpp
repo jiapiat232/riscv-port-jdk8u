@@ -94,6 +94,9 @@ inline void FreeRegionList::add_ordered(HeapRegion* hr) {
     _head = hr;
   }
   _last = hr;
+  if (_node_info != NULL) {
+    _node_info->increase_length(hr->node_index());
+  }
 }
 
 inline HeapRegion* FreeRegionList::remove_from_head_impl() {
@@ -145,6 +148,9 @@ inline HeapRegion* FreeRegionList::remove_region(bool from_head) {
 
   // remove() will verify the region and check mt safety.
   remove(hr);
+  if (_node_info != NULL) {
+    _node_info->decrease_length(hr->node_index());
+  }
   return hr;
 }
 

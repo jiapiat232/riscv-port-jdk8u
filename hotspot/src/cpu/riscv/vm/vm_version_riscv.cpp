@@ -28,10 +28,11 @@
 #include "vm_version_riscv.hpp"
 
 int VM_Version::_cpuFeatures = 0;
+int VM_Version::_zicboz_block_size = 0;
 const char* VM_Version::_features_str = "";
 
 void VM_Version::determine_features() {
-  _cpuFeatures = CPU_RV64I | CPU_RV64M | CPU_RV64A | CPU_RV64F | CPU_RV64D | CPU_RV64C;
+  _cpuFeatures = CPU_RV64I | CPU_RV64M | CPU_RV64A | CPU_RV64F | CPU_RV64D;
 
   os_aux_features();
 
@@ -65,13 +66,40 @@ void VM_Version::determine_features() {
   if (UseZvkg)   _cpuFeatures |= CPU_ZVKG;
   if (UseZvkned) _cpuFeatures |= CPU_ZVKNED;
 
+  if (UseZicboz) {
+    if (!supports_zicboz() || _zicboz_block_size < 16 || _zicboz_block_size > 2048 ||
+        !is_power_of_2((size_t)_zicboz_block_size)) {
+      if (!FLAG_IS_DEFAULT(UseZicboz)) {
+        warning("Zicboz instructions are not available on this CPU");
+      }
+      FLAG_SET_DEFAULT(UseZicboz, false);
+    } else if (CacheLineSize != _zicboz_block_size) {
+      if (!FLAG_IS_DEFAULT(CacheLineSize)) {
+        warning("CacheLineSize (%ld) does not match Zicboz block size (%d); disabling UseZicboz",
+                (long)CacheLineSize, _zicboz_block_size);
+      }
+      FLAG_SET_DEFAULT(UseZicboz, false);
+    }
+  }
+
+  if (CacheLineSize <= 0 || CacheLineSize > 2048 || !is_power_of_2((size_t)CacheLineSize)) {
+    int fallback = (_zicboz_block_size >= 16 && _zicboz_block_size <= 2048 &&
+                    is_power_of_2((size_t)_zicboz_block_size)) ? _zicboz_block_size : 64;
+    warning("CacheLineSize (%ld) must be a power of 2 in [1, 2048]; resetting to %d",
+            (long)CacheLineSize, fallback);
+    FLAG_SET_DEFAULT(CacheLineSize, (intx)fallback);
+  }
+
   static char buf[256];
-  jio_snprintf(buf, sizeof(buf), "rv64imafdc%s%s%s%s%s%s%s%s%s",
+  jio_snprintf(buf, sizeof(buf), "rv64imafd%s%s%s%s%s%s%s%s%s%s%s%s",
+               (supports_rv64c() ? "c" : ""),
                (UseRVV    ? "v"       : ""),
                (UseZba    ? " zba"    : ""),
                (UseZbb    ? " zbb"    : ""),
                (UseZbs    ? " zbs"    : ""),
                (UseZicond ? " zicond" : ""),
+               (UseZicboz ? " zicboz" : ""),
+               (UseZicbop ? " zicbop" : ""),
                (UseZvbb   ? " zvbb"   : ""),
                (UseZvbc   ? " zvbc"   : ""),
                (UseZvkg   ? " zvkg"   : ""),
@@ -88,6 +116,26 @@ void VM_Version::initialize() {
 
   determine_features();
 
+  if (_L1_data_cache_line_size == 0) {
+    _L1_data_cache_line_size = (unsigned int)CacheLineSize;
+  }
+
+  if (UseZicbop) {
+    if (FLAG_IS_DEFAULT(PrefetchScanIntervalInBytes)) {
+      FLAG_SET_DEFAULT(PrefetchScanIntervalInBytes, 3 * CacheLineSize);
+    }
+    if (FLAG_IS_DEFAULT(PrefetchCopyIntervalInBytes)) {
+      FLAG_SET_DEFAULT(PrefetchCopyIntervalInBytes, 3 * CacheLineSize);
+    }
+  }
+
+  if (UseRVC && !supports_rv64c()) {
+    if (!FLAG_IS_DEFAULT(UseRVC)) {
+      warning("RVC instructions are not available on this CPU");
+    }
+    FLAG_SET_DEFAULT(UseRVC, false);
+  }
+
   if (UseZbb) {
     if (FLAG_IS_DEFAULT(UsePopCountInstruction)) {
       FLAG_SET_DEFAULT(UsePopCountInstruction, true);
@@ -103,6 +151,28 @@ void VM_Version::initialize() {
 
   if (FLAG_IS_DEFAULT(UseCRC32Intrinsics)) {
     FLAG_SET_DEFAULT(UseCRC32Intrinsics, true);
+  }
+
+  if (UseRVV) {
+    if (FLAG_IS_DEFAULT(UseAdler32Intrinsics)) {
+      FLAG_SET_DEFAULT(UseAdler32Intrinsics, true);
+    }
+    if (FLAG_IS_DEFAULT(UseBASE64Intrinsics)) {
+      FLAG_SET_DEFAULT(UseBASE64Intrinsics, true);
+    }
+  } else {
+    if (UseAdler32Intrinsics) {
+      if (!FLAG_IS_DEFAULT(UseAdler32Intrinsics)) {
+        warning("Adler32 intrinsics require UseRVV to be enabled. Intrinsics will be disabled.");
+      }
+      FLAG_SET_DEFAULT(UseAdler32Intrinsics, false);
+    }
+    if (UseBASE64Intrinsics) {
+      if (!FLAG_IS_DEFAULT(UseBASE64Intrinsics)) {
+        warning("BASE64 intrinsics require UseRVV to be enabled. Intrinsics will be disabled.");
+      }
+      FLAG_SET_DEFAULT(UseBASE64Intrinsics, false);
+    }
   }
 
   if (UseRVV && UseZvkned && UseZvbb) {
@@ -180,8 +250,23 @@ void VM_Version::initialize() {
   } else if (ConditionalMoveLimit > 0) {
     FLAG_SET_DEFAULT(ConditionalMoveLimit, 0);
   }
+  int dcache_line = (int)CacheLineSize;
   if (FLAG_IS_DEFAULT(AllocatePrefetchStyle)) {
-    FLAG_SET_DEFAULT(AllocatePrefetchStyle, 0);
+    FLAG_SET_DEFAULT(AllocatePrefetchStyle, UseZicbop ? 1 : 0);
+  }
+  if (FLAG_IS_DEFAULT(AllocatePrefetchDistance)) {
+    FLAG_SET_DEFAULT(AllocatePrefetchDistance, MIN2(512, 3 * dcache_line));
+  }
+  if (FLAG_IS_DEFAULT(AllocatePrefetchStepSize)) {
+    FLAG_SET_DEFAULT(AllocatePrefetchStepSize, dcache_line);
+  }
+  if (AllocatePrefetchStepSize <= 0 || (AllocatePrefetchStepSize & 7)) {
+    warning("AllocatePrefetchStepSize must be positive multiple of 8");
+    AllocatePrefetchStepSize = MAX2(8, (int)(AllocatePrefetchStepSize & ~7));
+  }
+  if (AllocatePrefetchDistance != -1 && (AllocatePrefetchDistance & 7)) {
+    warning("AllocatePrefetchDistance must be multiple of 8");
+    AllocatePrefetchDistance &= ~7;
   }
   if (UseRVV) {
     if (FLAG_IS_DEFAULT(MaxVectorSize)) {

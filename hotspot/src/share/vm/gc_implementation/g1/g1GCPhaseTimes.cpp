@@ -578,6 +578,9 @@ void G1GCPhaseTimes::print(double pause_time_sec) {
   if (_cur_verify_after_time_ms > 0.0) {
     print_stats(2, "Verify After", _cur_verify_after_time_ms);
   }
+  if (UseNUMA && NUMAStats) {
+    G1CollectedHeap::heap()->numa()->print_statistics();
+  }
 }
 
 G1GCParPhaseTimesTracker::G1GCParPhaseTimesTracker(G1GCPhaseTimes* phase_times, G1GCPhaseTimes::GCParPhases phase, uint worker_id) :

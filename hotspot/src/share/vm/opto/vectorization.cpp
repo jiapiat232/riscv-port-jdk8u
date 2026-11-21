@@ -414,15 +414,17 @@ void VLoopMemorySlices::get_slice_in_reverse_order(PhiNode* head, Node* tail, Gr
   while (n != head) {
     assert(_vloop.in_bb(n) && n->is_Mem(), "only MemNodes expected in memory slice chain");
     MemNode* mem = n->as_Mem();
-    slice.push(mem);
 
-    // Also collect any LoadNodes attached to this memory state
+    // Collect any LoadNodes attached to this memory state FIRST, because in
+    // forward program order they execute AFTER mem (so in reverse order they precede mem).
     for (DUIterator_Fast imax, i = mem->fast_outs(imax); i < imax; i++) {
       Node* u = mem->fast_out(i);
       if (_vloop.in_bb(u) && u->is_Load()) {
         slice.push(u->as_Load());
       }
     }
+
+    slice.push(mem);
 
     n = mem->in(MemNode::Memory);
   }
@@ -893,6 +895,9 @@ Node* VPointer::make_in_loop_invar_summands(Node* ctrl) const {
     if (var->bottom_type()->isa_int()) {
       term = new (C) ConvI2LNode(term);
       phase->register_new_node(term, ctrl);
+    } else if (var->bottom_type()->isa_ptr()) {
+      term = new (C) CastP2XNode(NULL, term);
+      phase->register_new_node(term, ctrl);
     }
     if (scale != 1) {
       Node* scale_con = phase->igvn().longcon((jlong)scale);
@@ -906,6 +911,10 @@ Node* VPointer::make_in_loop_invar_summands(Node* ctrl) const {
       phase->register_new_node(sum, ctrl);
     }
 #else
+    if (var->bottom_type()->isa_ptr()) {
+      term = new (C) CastP2XNode(NULL, term);
+      phase->register_new_node(term, ctrl);
+    }
     if (scale != 1) {
       Node* scale_con = phase->igvn().intcon(scale);
       term = new (C) MulINode(term, scale_con);
@@ -1359,6 +1368,16 @@ AlignmentSolution* AlignmentSolver::solve() const {
   }
   // Check if invar summands are divisible by iv_scale:
   if (_mem_ref_p.has_invar_summands()) {
+    for (uint i = 0; i < MemPointer::SUMMANDS_SIZE; i++) {
+      Node* var = _mem_ref_p.invar_summands_at(i).variable();
+      if (var == nullptr) {
+        break;
+      }
+      const Type* t = var->bottom_type();
+      if (!t->isa_int() && !t->isa_long() && !t->isa_ptr()) {
+        return new EmptyAlignmentSolution("invar summand has unsupported type");
+      }
+    }
     int invar_factor = _mem_ref_p.compute_invar_factor();
     if (invar_factor < ABS(scale)) {
       return new EmptyAlignmentSolution("invar factor not divisible by iv_scale");

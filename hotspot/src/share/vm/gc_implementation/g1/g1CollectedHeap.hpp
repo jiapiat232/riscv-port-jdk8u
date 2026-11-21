@@ -34,6 +34,7 @@
 #include "gc_implementation/g1/g1HRPrinter.hpp"
 #include "gc_implementation/g1/g1InCSetState.hpp"
 #include "gc_implementation/g1/g1MonitoringSupport.hpp"
+#include "gc_implementation/g1/g1NUMA.hpp"
 #include "gc_implementation/g1/g1SATBCardTableModRefBS.hpp"
 #include "gc_implementation/g1/g1YCTypes.hpp"
 #include "gc_implementation/g1/heapRegionManager.hpp"
@@ -175,6 +176,7 @@ class G1RegionMappingChangedListener : public G1MappingChangedListener {
   void reset_from_card_cache(uint start_idx, size_t num_regions);
  public:
   virtual void on_commit(uint start_idx, size_t num_regions, bool zero_filled);
+  virtual bool needs_deferred_pretouch() const { return true; }
 };
 
 class G1CollectedHeap : public SharedHeap {
@@ -203,7 +205,6 @@ class G1CollectedHeap : public SharedHeap {
   friend class G1DefaultParGCAllocator;
   friend class G1FreeGarbageRegionClosure;
   friend class RefineCardTableEntryClosure;
-  friend class G1PrepareCompactClosure;
   friend class RegionSorter;
   friend class RegionResetter;
   friend class CountRCClosure;
@@ -213,6 +214,9 @@ class G1CollectedHeap : public SharedHeap {
   friend class G1FreeHumongousRegionClosure;
   // Other related classes.
   friend class G1MarkSweep;
+  friend class G1FullCollector;
+  friend class G1FullGCCompactionPoint;
+  friend class G1FullGCAdjustTask;
 
   // Testing classes.
   friend class G1CheckCSetFastTableClosure;
@@ -222,6 +226,9 @@ private:
   static G1CollectedHeap* _g1h;
 
   static size_t _humongous_object_threshold_in_words;
+
+  // NUMA helper; must be declared before _secondary_free_list and _hrm.
+  G1NUMA* _numa;
 
   // The secondary free list which contains regions that have been
   // freed up during the cleanup process. This will be appended to
@@ -284,12 +291,6 @@ private:
   // start of each GC.
   bool _expand_heap_after_alloc_failure;
 
-  // It resets the mutator alloc region before new allocations can take place.
-  void init_mutator_alloc_region();
-
-  // It releases the mutator alloc region.
-  void release_mutator_alloc_region();
-
   // It initializes the GC alloc regions at the start of a GC.
   void init_gc_alloc_regions(EvacuationInfo& evacuation_info);
 
@@ -341,8 +342,9 @@ private:
   // instead of doing a STW GC. Currently, a concurrent cycle is
   // explicitly started if:
   // (a) cause == _gc_locker and +GCLockerInvokesConcurrent, or
-  // (b) cause == _java_lang_system_gc and +ExplicitGCInvokesConcurrent.
-  // (c) cause == _g1_humongous_allocation
+  // (b) cause == _java_lang_system_gc and +ExplicitGCInvokesConcurrent, or
+  // (c) cause == _g1_periodic_collection and +G1PeriodicGCInvokesConcurrent, or
+  // (d) cause == _g1_humongous_allocation
   bool should_do_concurrent_full_gc(GCCause::Cause cause);
 
   // Keeps track of how many "old marking cycles" (i.e., Full GCs or
@@ -459,26 +461,25 @@ protected:
   // check whether there's anything available on the
   // secondary_free_list and/or wait for more regions to appear on
   // that list, if _free_regions_coming is set.
-  HeapRegion* new_region_try_secondary_free_list(bool is_old);
+  HeapRegion* new_region_try_secondary_free_list(bool is_old, uint node_index);
 
   // Try to allocate a single non-humongous HeapRegion sufficient for
   // an allocation of the given word_size. If do_expand is true,
   // attempt to expand the heap if necessary to satisfy the allocation
   // request. If the region is to be used as an old region or for a
   // humongous object, set is_old to true. If not, to false.
-  HeapRegion* new_region(size_t word_size, bool is_old, bool do_expand);
+  HeapRegion* new_region(size_t word_size, bool is_old, bool do_expand, uint node_index);
 
   // Initialize a contiguous set of free regions of length num_regions
   // and starting at index first so that they appear as a single
   // humongous region.
   HeapWord* humongous_obj_allocate_initialize_regions(uint first,
                                                       uint num_regions,
-                                                      size_t word_size,
-                                                      AllocationContext_t context);
+                                                      size_t word_size);
 
   // Attempt to allocate a humongous object of the given size. Return
   // NULL if unsuccessful.
-  HeapWord* humongous_obj_allocate(size_t word_size, AllocationContext_t context);
+  HeapWord* humongous_obj_allocate(size_t word_size);
 
   // The following two methods, allocate_new_tlab() and
   // mem_allocate(), are the two main entry points from the runtime
@@ -534,7 +535,7 @@ protected:
   // retry the allocation attempt, potentially scheduling a GC
   // pause. This should only be used for non-humongous allocations.
   HeapWord* attempt_allocation_slow(size_t word_size,
-                                    AllocationContext_t context,
+                                    uint node_index,
                                     uint* gc_count_before_ret,
                                     uint* gclocker_retry_count_ret);
 
@@ -549,7 +550,7 @@ protected:
   // specifies whether the mutator alloc region is expected to be NULL
   // or not.
   HeapWord* attempt_allocation_at_safepoint(size_t word_size,
-                                            AllocationContext_t context,
+                                            uint node_index,
                                             bool expect_null_mutator_alloc_region);
 
   // It dirties the cards that cover the block so that so that the post
@@ -564,29 +565,28 @@ protected:
   // may not be a humongous - it must fit into a single heap region.
   inline HeapWord* par_allocate_during_gc(InCSetState dest,
                                           size_t word_size,
-                                          AllocationContext_t context);
+                                          uint node_index);
   // Ensure that no further allocations can happen in "r", bearing in mind
   // that parallel threads might be attempting allocations.
   void par_allocate_remaining_space(HeapRegion* r);
 
   // Allocation attempt during GC for a survivor object / PLAB.
   inline HeapWord* survivor_attempt_allocation(size_t word_size,
-                                               AllocationContext_t context);
+                                               uint node_index);
 
   // Allocation attempt during GC for an old object / PLAB.
-  inline HeapWord* old_attempt_allocation(size_t word_size,
-                                          AllocationContext_t context);
+  inline HeapWord* old_attempt_allocation(size_t word_size);
 
   // These methods are the "callbacks" from the G1AllocRegion class.
 
   // For mutator alloc regions.
-  HeapRegion* new_mutator_alloc_region(size_t word_size, bool force);
+  HeapRegion* new_mutator_alloc_region(size_t word_size, bool force, uint node_index);
   void retire_mutator_alloc_region(HeapRegion* alloc_region,
                                    size_t allocated_bytes);
 
   // For GC alloc regions.
   HeapRegion* new_gc_alloc_region(size_t word_size, uint count,
-                                  InCSetState dest);
+                                  InCSetState dest, uint node_index);
   void retire_gc_alloc_region(HeapRegion* alloc_region,
                               size_t allocated_bytes, InCSetState dest);
 
@@ -606,23 +606,24 @@ protected:
   // Perform a full collection.
   virtual void do_full_collection(bool clear_all_soft_refs);
 
-  // Resize the heap if necessary after a full collection.  If this is
+  // Resize the heap if necessary after a collection.  If this is
   // after a collect-for allocation, "word_size" is the allocation size,
   // and will be considered part of the used portion of the heap.
+  void resize_heap_if_necessary(size_t word_size, bool after_full_gc);
   void resize_if_necessary_after_full_collection(size_t word_size);
 
   // Callback from VM_G1CollectForAllocation operation.
   // This function does everything necessary/possible to satisfy a
   // failed allocation request (including collection, expansion, etc.)
   HeapWord* satisfy_failed_allocation(size_t word_size,
-                                      AllocationContext_t context,
+                                      uint node_index,
                                       bool* succeeded);
 
   // Attempting to expand the heap sufficiently
   // to support an allocation of the given "word_size".  If
   // successful, perform the allocation and return the address of the
   // allocated block, or else "NULL".
-  HeapWord* expand_and_allocate(size_t word_size, AllocationContext_t context);
+  HeapWord* expand_and_allocate(size_t word_size, uint node_index);
 
   // Process any reference objects discovered during
   // an incremental evacuation pause.
@@ -633,6 +634,10 @@ protected:
   void enqueue_discovered_references(uint no_of_gc_workers);
 
 public:
+
+  G1NUMA* numa() const {
+    return _numa;
+  }
 
   G1Allocator* allocator() {
     return _allocator;
@@ -648,6 +653,7 @@ public:
   // false otherwise.
   // (Rounds up to a HeapRegion boundary.)
   bool expand(size_t expand_bytes);
+  bool expand_single_region(uint node_index);
 
   // Returns the PLAB statistics for a given destination.
   inline PLABStats* alloc_buffer_stats(InCSetState dest);
@@ -719,6 +725,7 @@ public:
 
   void register_concurrent_cycle_start(const Ticks& start_time);
   void register_concurrent_cycle_end();
+  void resize_heap_after_conc_mark();
   void trace_heap_after_concurrent_cycle();
 
   G1YCType yc_type();
@@ -774,7 +781,8 @@ protected:
   HeapWord* do_collection_pause(size_t         word_size,
                                 uint           gc_count_before,
                                 bool*          succeeded,
-                                GCCause::Cause gc_cause);
+                                GCCause::Cause gc_cause,
+                                uint           node_index = G1NodeIndex::AnyNodeIndex);
 
   // The guts of the incremental collection pause, executed by the vm
   // thread. It returns false if it is unable to do the collection due
@@ -998,6 +1006,7 @@ protected:
   uint* _worker_cset_start_region_time_stamp;
 
   volatile bool _free_regions_coming;
+  volatile jlong _time_of_last_gc_ms;
 
 public:
 
@@ -1222,6 +1231,7 @@ public:
 
   // Returns "TRUE" iff "p" points into the committed areas of the heap.
   virtual bool is_in(const void* p) const;
+  inline bool is_in_committed(const void* p) const;
 #ifdef ASSERT
   // Returns whether p is in one of the available areas of the heap. Slow but
   // extensive version.
@@ -1464,6 +1474,10 @@ public:
   virtual size_t max_capacity() const;
 
   virtual jlong millis_since_last_gc();
+  void update_time_of_last_gc();
+  bool should_start_periodic_gc();
+  void try_collect_periodic();
+  void check_for_periodic_gc();
 
 
   // Convenience function to be used in situations where the heap type can be

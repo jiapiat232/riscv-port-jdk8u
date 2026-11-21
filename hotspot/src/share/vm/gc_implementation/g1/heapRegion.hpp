@@ -27,6 +27,7 @@
 
 #include "gc_implementation/g1/g1AllocationContext.hpp"
 #include "gc_implementation/g1/g1BlockOffsetTable.hpp"
+#include "gc_implementation/g1/g1NUMA.hpp"
 #include "gc_implementation/g1/g1_specialized_oop_closures.hpp"
 #include "gc_implementation/g1/heapRegionType.hpp"
 #include "gc_implementation/g1/survRateGroup.hpp"
@@ -217,6 +218,9 @@ class HeapRegion: public G1OffsetTableContigSpace {
  protected:
   // The index of this region in the heap region sequence.
   uint  _hrm_index;
+
+  // NUMA node index associated with this region's committed memory.
+  uint  _node_index;
 
   AllocationContext_t _allocation_context;
 
@@ -518,6 +522,14 @@ class HeapRegion: public G1OffsetTableContigSpace {
 
   AllocationContext_t  allocation_context() const {
     return _allocation_context;
+  }
+
+  void set_node_index(uint node_index) {
+    _node_index = node_index;
+  }
+
+  uint node_index() const {
+    return _node_index;
   }
 
   // Methods used by the HeapRegionSetBase class and subclasses.

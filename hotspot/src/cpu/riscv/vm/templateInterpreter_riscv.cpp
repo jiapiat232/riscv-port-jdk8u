@@ -1280,15 +1280,15 @@ void TemplateInterpreterGenerator::generate_throw_exception() {
     __ call_VM_leaf(CAST_FROM_FN_PTR(address, InterpreterRuntime::interpreter_contains), c_rarg1);
     __ bnez(x10, caller_not_deoptimized);
 
-    __ get_method(x10);
-    __ ld(x10, Address(x10, Method::const_offset()));
-    __ lhu(x10, Address(x10, in_bytes(ConstMethod::size_of_parameters_offset())));
-    __ slli(x10, x10, Interpreter::logStackElementSize);
+    __ get_method(x11);
+    __ ld(x11, Address(x11, Method::const_offset()));
+    __ lhu(x11, Address(x11, in_bytes(ConstMethod::size_of_parameters_offset())));
+    __ slli(x11, x11, Interpreter::logStackElementSize);
     __ restore_locals();
-    __ sub(xlocals, xlocals, x10);
+    __ sub(xlocals, xlocals, x11);
     __ addi(xlocals, xlocals, wordSize);
     __ call_VM_leaf(CAST_FROM_FN_PTR(address, Deoptimization::popframe_preserve_args),
-                    xthread, x10, xlocals);
+                    xthread, x11, xlocals);
 
     __ remove_activation(vtos, false, false, false);
     __ mv(t0, (int64_t)JavaThread::popframe_force_deopt_reexecution_bit);
@@ -1322,7 +1322,7 @@ void TemplateInterpreterGenerator::generate_throw_exception() {
     __ mv(t1, (int)Bytecodes::_invokestatic);
     __ bne(t1, t0, L_done);
 
-    __ ld(c_rarg0, Address(xlocals, 0));
+    __ ld(c_rarg0, Address(esp, 0));
     __ call_VM(x10, CAST_FROM_FN_PTR(address, InterpreterRuntime::member_name_arg_or_null), c_rarg0, xmethod, xbcp);
     __ beqz(x10, L_done);
     __ sd(x10, Address(esp, 0));

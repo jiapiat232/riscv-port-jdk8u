@@ -776,6 +776,16 @@ reg_class f3_reg(
     F3, F3_H
 );
 
+// Class for 64 bit register f10 (fa0)
+reg_class f10_reg(
+    F10, F10_H
+);
+
+// Class for 64 bit register f11 (fa1)
+reg_class f11_reg(
+    F11, F11_H
+);
+
 // Class for 64-bit vector registers (V0 reserved as vector mask register)
 reg_class vectord_reg(
     V1,  V1_H,
@@ -914,6 +924,7 @@ source_hpp %{
 #include "opto/opcodes.hpp"
 #include "opto/regalloc.hpp"
 #include "opto/runtime.hpp"
+#include "runtime/stubRoutines.hpp"
 
 extern RegMask _ANY_REG_mask;
 extern RegMask _ANY_REG32_mask;
@@ -1246,14 +1257,25 @@ void MachNopNode::format(PhaseRegAlloc*, outputStream* st) const {
 
 void MachNopNode::emit(CodeBuffer &cbuf, PhaseRegAlloc*) const {
   C2_MacroAssembler _masm(&cbuf);
-  Assembler::CompressibleRegion cr(&_masm);
-  for (int i = 0; i < _count; i++) {
-    __ nop();
+  if (UseRVC) {
+    int n = _count;
+    while (n >= 2) {
+      __ nop(); // 4-byte nop (outside CompressibleRegion)
+      n -= 2;
+    }
+    if (n == 1) {
+      __ c_nop();
+    }
+  } else {
+    for (int i = 0; i < _count; i++) {
+      __ nop();
+    }
   }
 }
 
 uint MachNopNode::size(PhaseRegAlloc*) const {
-  return _count * NativeInstruction::instruction_size;
+  return _count * (UseRVC ? NativeInstruction::compressed_instruction_size
+                          : NativeInstruction::instruction_size);
 }
 
 //=============================================================================
@@ -1298,6 +1320,10 @@ void MachPrologNode::format(PhaseRegAlloc *ra_, outputStream *st) const {
   st->print("sd  ra, [sp, #%d]\n\t", - wordSize);
   if (PreserveFramePointer) { st->print("sub  fp, sp, #%d\n\t", 2 * wordSize); }
   st->print("sub sp, sp, #%d\n\t", framesize);
+  if (VerifyStackAtCalls) {
+    st->print("\n\tsd  0xbadb100d, [sp, #%d]\t# Majik cookie for stack depth check",
+              framesize - 3 * wordSize);
+  }
 }
 #endif
 
@@ -1320,7 +1346,19 @@ void MachPrologNode::emit(CodeBuffer &cbuf, PhaseRegAlloc *ra_) const {
   __ build_frame(framesize);
 
   if (VerifyStackAtCalls) {
-    Unimplemented();
+    int cookie_offset = framesize - 3 * wordSize;
+    assert(cookie_offset == ra_->reg2offset_unchecked(OptoReg::add(ra_->_matcher._old_SP, -3 * VMRegImpl::slots_per_word)),
+           "cookie offset mismatch");
+    assert(cookie_offset >= 0 && cookie_offset < framesize - 2 * wordSize, "cookie offset out of bounds");
+    __ li(t1, (int32_t)0xbadb100d);
+    __ sd(t1, Address(sp, cookie_offset));
+#ifdef ASSERT
+    Label L;
+    __ andi(t0, sp, StackAlignmentInBytes - 1);
+    __ beqz(t0, L);
+    __ stop("Stack is not properly aligned!");
+    __ bind(L);
+#endif
   }
 
   C->set_frame_complete(cbuf.insts_size());
@@ -1758,6 +1796,58 @@ const bool Matcher::match_rule_supported(int opcode) {
   return true; // Per default match rules are supported.
 }
 
+const bool Matcher::match_rule_supported_vector(int opcode, int vlen, BasicType bt) {
+  if (!match_rule_supported(opcode) || !vector_size_supported(bt, vlen)) {
+    return false;
+  }
+
+  switch (opcode) {
+    case Op_MulVL:
+      return (bt == T_LONG) && (vlen == 2);
+
+    case Op_PopulateIndex:
+      switch (bt) {
+        case T_BYTE:
+          return (vlen == 8) || (vlen == 16);
+        case T_SHORT:
+        case T_CHAR:
+          return (vlen == 4) || (vlen == 8);
+        case T_INT:
+          return (vlen == 2) || (vlen == 4);
+        case T_LONG:
+          return (vlen == 2);
+        default:
+          return false;
+      }
+
+    case Op_AddReductionVI:
+      return (bt == T_INT) && ((vlen == 2) || (vlen == 4));
+    case Op_AddReductionVL:
+      return (bt == T_LONG) && (vlen == 2);
+    case Op_AddReductionVF:
+      return (bt == T_FLOAT) && ((vlen == 2) || (vlen == 4));
+    case Op_AddReductionVD:
+      return (bt == T_DOUBLE) && (vlen == 2);
+
+    case Op_AndReductionV:
+    case Op_OrReductionV:
+    case Op_XorReductionV:
+      return ((bt == T_INT) && ((vlen == 2) || (vlen == 4))) ||
+             ((bt == T_LONG) && (vlen == 2));
+
+    case Op_MulReductionVI:
+    case Op_MulReductionVL:
+    case Op_MulReductionVF:
+    case Op_MulReductionVD:
+    case Op_MinReductionV:
+    case Op_MaxReductionV:
+      return false;
+  }
+
+  int size_in_bytes = vlen * type2aelembytes(bt);
+  return (vlen >= 2) && (size_in_bytes == 8 || size_in_bytes == 16);
+}
+
 int Matcher::regnum_to_fpu_offset(int regnum) {
   Unimplemented();
   return 0;
@@ -2179,7 +2269,14 @@ encode %{
     C2_MacroAssembler _masm(&cbuf);
     if (VerifyStackAtCalls) {
       // Check that stack depth is unchanged: find majik cookie on stack
-      __ call_Unimplemented();
+      int cookie_offset = ra_->reg2offset_unchecked(OptoReg::add(ra_->_matcher._old_SP, -3 * VMRegImpl::slots_per_word));
+      assert(cookie_offset == ra_->C->frame_size_in_bytes() - 3 * wordSize, "cookie offset mismatch");
+      Label ok;
+      __ ld(t1, Address(sp, cookie_offset));
+      __ li(t0, (int32_t)0xbadb100d);
+      __ beq(t1, t0, ok);
+      __ stop("VerifyStackAtCalls: stack depth mismatch");
+      __ bind(ok);
     }
   %}
 
@@ -2450,8 +2547,8 @@ frame %{
   // Number of stack slots between incoming argument block and the start of
   // a new frame.  The PROLOG must add this many slots to the stack.  The
   // EPILOG must remove this many slots. RISCV64 needs two 64-bit slots (4 32-bit slots)
-  // for return address and fp.
-  in_preserve_stack_slots(4);
+  // for return address and fp, plus two 32-bit slots for the VerifyStackAtCalls cookie.
+  in_preserve_stack_slots(4 + 2 * VerifyStackAtCalls);
 
   // Number of outgoing stack slots killed above the out_preserve_stack_slots
   // for calls to C.  Supports the var-args backing area for register parms.
@@ -3205,6 +3302,29 @@ operand fRegD()
 %{
   constraint(ALLOC_IN_RC(double_reg));
   match(RegD);
+  match(fRegD_F10);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand fRegD_F10()
+%{
+  constraint(ALLOC_IN_RC(f10_reg));
+  match(RegD);
+  match(fRegD);
+
+  op_cost(0);
+  format %{ %}
+  interface(REG_INTER);
+%}
+
+operand fRegD_F11()
+%{
+  constraint(ALLOC_IN_RC(f11_reg));
+  match(RegD);
+  match(fRegD);
 
   op_cost(0);
   format %{ %}
@@ -6807,6 +6927,71 @@ instruct sqrtD_reg(fRegD dst, fRegD src) %{
   ins_pipe(fp_sqrt_d);
 %}
 
+instruct cosD_reg(fRegD_F10 dst, fRegD_F10 src) %{
+  match(Set dst (CosD src));
+  effect(CALL);
+
+  ins_cost(10 * FDIV_COST);
+  format %{ "far_call StubRoutines::riscv::dcos() ($dst = cos($src))\t#@cosD_reg" %}
+  ins_encode %{
+    __ far_call(RuntimeAddress(StubRoutines::riscv::dcos()), &cbuf);
+  %}
+
+  ins_pipe(pipe_class_call);
+%}
+
+instruct sinD_reg(fRegD_F10 dst, fRegD_F10 src) %{
+  match(Set dst (SinD src));
+  effect(CALL);
+
+  ins_cost(10 * FDIV_COST);
+  format %{ "far_call StubRoutines::riscv::dsin() ($dst = sin($src))\t#@sinD_reg" %}
+  ins_encode %{
+    __ far_call(RuntimeAddress(StubRoutines::riscv::dsin()), &cbuf);
+  %}
+
+  ins_pipe(pipe_class_call);
+%}
+
+instruct logD_reg(fRegD_F10 dst, fRegD_F10 src) %{
+  match(Set dst (LogD src));
+  effect(CALL);
+
+  ins_cost(10 * FDIV_COST);
+  format %{ "far_call StubRoutines::riscv::dlog() ($dst = log($src))\t#@logD_reg" %}
+  ins_encode %{
+    __ far_call(RuntimeAddress(StubRoutines::riscv::dlog()), &cbuf);
+  %}
+
+  ins_pipe(pipe_class_call);
+%}
+
+instruct expD_reg(fRegD_F10 dst, fRegD_F10 src) %{
+  match(Set dst (ExpD src));
+  effect(CALL);
+
+  ins_cost(10 * FDIV_COST);
+  format %{ "far_call StubRoutines::riscv::dexp() ($dst = exp($src))\t#@expD_reg" %}
+  ins_encode %{
+    __ far_call(RuntimeAddress(StubRoutines::riscv::dexp()), &cbuf);
+  %}
+
+  ins_pipe(pipe_class_call);
+%}
+
+instruct powD_reg(fRegD_F10 dst, fRegD_F10 src0, fRegD_F11 src1) %{
+  match(Set dst (PowD src0 src1));
+  effect(CALL);
+
+  ins_cost(10 * FDIV_COST);
+  format %{ "far_call StubRoutines::riscv::dpow() ($dst = pow($src0, $src1))\t#@powD_reg" %}
+  ins_encode %{
+    __ far_call(RuntimeAddress(StubRoutines::riscv::dpow()), &cbuf);
+  %}
+
+  ins_pipe(pipe_class_call);
+%}
+
 // Arithmetic Instructions End
 
 // ============================================================================
@@ -9754,7 +9939,7 @@ instruct partialSubtypeCheckVsZero(iRegP_R15 result, iRegP_R14 sub, iRegP_R10 su
 instruct string_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R14 cnt2,
                         iRegI_R10 result, iRegP_R28 tmp1, iRegL_R29 tmp2, iRegL_R30 tmp3, rFlagsReg cr)
 %{
-  predicate(!UseRVV);
+  predicate(!UseRVV || MaxVectorSize < 16);
   match(Set result (StrComp (Binary str1 cnt1) (Binary str2 cnt2)));
   effect(KILL tmp1, KILL tmp2, KILL tmp3, USE_KILL str1, USE_KILL str2, USE_KILL cnt1, USE_KILL cnt2, KILL cr);
 
@@ -9774,7 +9959,7 @@ instruct string_compare(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2, iRegI_R1
 instruct string_equals(iRegP_R11 str1, iRegP_R13 str2, iRegI_R14 cnt,
                        iRegI_R10 result, rFlagsReg cr)
 %{
-  predicate(!UseRVV);
+  predicate(!UseRVV || MaxVectorSize < 16);
   match(Set result (StrEquals (Binary str1 str2) cnt));
   effect(USE_KILL str1, USE_KILL str2, USE_KILL cnt, KILL cr);
 
@@ -9793,7 +9978,7 @@ instruct array_equals(iRegP_R11 ary1, iRegP_R12 ary2, iRegI_R10 result,
                       iRegP_R13 tmp1, iRegP_R14 tmp2, iRegP_R15 tmp3,
                       iRegP_R16 tmp4, iRegP_R28 tmp5, rFlagsReg cr)
 %{
-  predicate(!UseRVV);
+  predicate(!UseRVV || MaxVectorSize < 16);
   match(Set result (AryEq ary1 ary2));
   effect(USE_KILL ary1, USE_KILL ary2, TEMP tmp1, TEMP tmp2, TEMP tmp3, TEMP tmp4, KILL tmp5, KILL cr);
 
@@ -9858,7 +10043,7 @@ instruct string_indexof_con(iRegP_R11 str1, iRegI_R12 cnt1, iRegP_R13 str2,
 instruct encode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
                           iRegI_R10 result, iRegL_R28 tmp1, rFlagsReg cr)
 %{
-  predicate(!UseRVV);
+  predicate(!UseRVV || MaxVectorSize < 16);
   match(Set result (EncodeISOArray src (Binary dst len)));
   effect(TEMP tmp1, USE_KILL src, USE_KILL dst, USE_KILL len, KILL cr);
 
@@ -9877,7 +10062,7 @@ instruct encode_iso_array(iRegP_R12 src, iRegP_R13 dst, iRegI_R14 len,
 // clearing of an array
 instruct clearArray_reg_reg(iRegL_R29 cnt, iRegP_R28 base, Universe dummy)
 %{
-  predicate(!UseRVV);
+  predicate(!UseRVV || MaxVectorSize < 16);
   match(Set dummy (ClearArray cnt base));
   effect(USE_KILL cnt, USE_KILL base);
 
@@ -9907,6 +10092,49 @@ instruct clearArray_imm_reg(immL cnt, iRegP_R28 base, Universe dummy, rFlagsReg 
     __ zero_words($base$$Register, (uint64_t)$cnt$$constant);
   %}
 
+  ins_pipe(pipe_class_memory);
+%}
+
+// Cache Prefetch Instructions (Zicbop)
+instruct prefetchr(memory mem)
+%{
+  match(PrefetchRead mem);
+
+  ins_cost(DEFAULT_COST);
+  format %{ "prefetch.r $mem\t#@prefetchr" %}
+  ins_encode %{
+    if (UseZicbop) {
+      __ prefetch_r(Address(as_Register($mem$$base), $mem$$disp));
+    }
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct prefetchAlloc(memory mem)
+%{
+  match(PrefetchAllocation mem);
+
+  ins_cost(DEFAULT_COST);
+  format %{ "prefetch.w $mem\t#@prefetchAlloc" %}
+  ins_encode %{
+    if (UseZicbop) {
+      __ prefetch_w(Address(as_Register($mem$$base), $mem$$disp));
+    }
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct prefetchw(memory mem)
+%{
+  match(PrefetchWrite mem);
+
+  ins_cost(DEFAULT_COST);
+  format %{ "prefetch.w $mem\t#@prefetchw" %}
+  ins_encode %{
+    if (UseZicbop) {
+      __ prefetch_w(Address(as_Register($mem$$base), $mem$$disp));
+    }
+  %}
   ins_pipe(pipe_class_memory);
 %}
 

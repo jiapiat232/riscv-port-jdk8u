@@ -3254,6 +3254,13 @@ void LIRGenerator::do_Intrinsic(Intrinsic* x) {
     do_update_CRC32(x);
     break;
 
+#ifdef TARGET_ARCH_riscv
+  case vmIntrinsics::_updateBytesAdler32:
+  case vmIntrinsics::_updateByteBufferAdler32:
+    do_update_Adler32(x);
+    break;
+#endif
+
   default: ShouldNotReachHere(); break;
   }
 }

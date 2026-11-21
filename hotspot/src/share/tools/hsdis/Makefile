@@ -47,9 +47,9 @@
 # Single gnu makefile for solaris, linux and windows (windows requires cygwin and mingw)
 
 # Default arch; it is changed below as needed.
-ARCH		= i386
+ARCH		?= i386
 OS		= $(shell uname)
-AR		= ar
+AR		?= ar
 
 ## OS = SunOS ##
 ifeq		($(OS),SunOS)
@@ -90,16 +90,20 @@ endif
 CC 		= $(MINGW)-gcc
 CONFIGURE_ARGS= --host=$(MINGW) --target=$(MINGW)
 else   #linux
-CPU             = $(shell uname -m)
+ifeq ($(origin ARCH),file)
+CPU             ?= $(shell uname -m)
 ARCH1=$(CPU:x86_64=amd64)
 ARCH=$(ARCH1:i686=i386)
+endif
 ifdef LP64
 CFLAGS/sparcv9	+= -m64
 CFLAGS/amd64	+= -m64
 CFLAGS/ppc64	+= -m64
 CFLAGS/ppc64le  += -m64 -DABI_ELFv2
 else
+ifeq ($(origin ARCH),file)
 ARCH=$(ARCH1:amd64=i386)
+endif
 CFLAGS/i386	+= -m32
 CFLAGS/sparc	+= -m32
 endif
@@ -107,10 +111,12 @@ CFLAGS		+= $(CFLAGS/$(ARCH))
 CFLAGS		+= -fPIC
 OS		= linux
 LIB_EXT		= .so
+ifeq ($(origin CC),default)
 CC 		= gcc
 endif
+endif
 CFLAGS		+= -O
-DLDFLAGS	+= -shared
+DLDFLAGS	+= -shared -Wl,-z,noexecstack
 LDFLAGS         += -ldl
 OUTFLAGS	+= -o $@
 else
@@ -169,6 +175,7 @@ LIBARCH		= $(ARCH)
 ifdef		LP64
 LIBARCH64/sparc	= sparcv9
 LIBARCH64/i386	= amd64
+LIBARCH64/riscv	= riscv64
 LIBARCH64	= $(LIBARCH64/$(ARCH))
 ifneq		($(LIBARCH64),)
 LIBARCH		= $(LIBARCH64)
@@ -176,6 +183,21 @@ endif   # LIBARCH64/$(ARCH)
 endif   # LP64
 
 JDKARCH=$(LIBARCH:i386=i586)
+
+ifeq ($(OS),linux)
+ifeq ($(LIBARCH),riscv64)
+ifneq ($(shell uname -m),riscv64)
+CROSS_COMPILE	?= riscv64-linux-gnu-
+CONFIGURE_ARGS	+= --host=riscv64-linux-gnu --target=riscv64-linux-gnu
+ifeq ($(CC),gcc)
+CC		= $(CROSS_COMPILE)gcc
+endif
+ifeq ($(AR),ar)
+AR		= $(CROSS_COMPILE)ar
+endif
+endif
+endif
+endif
 
 ifeq            ($(BINUTILS),)
 # Pop all the way out of the workspace to look for binutils.

@@ -907,6 +907,20 @@
    do_name(     updateByteBuffer_name,                           "updateByteBuffer")                                    \
    do_signature(updateByteBuffer_signature,                      "(IJII)I")                                             \
                                                                                                                         \
+  do_class(java_util_zip_Adler32,         "java/util/zip/Adler32")                                                      \
+  do_intrinsic(_updateBytesAdler32,       java_util_zip_Adler32, updateBytes_name, updateBytes_signature,        F_SN)  \
+  do_intrinsic(_updateByteBufferAdler32,  java_util_zip_Adler32, updateByteBuffer_name, updateByteBuffer_signature, F_SN) \
+                                                                                                                        \
+  /* support for java.util.Base64 */                                                                                    \
+  do_class(java_util_Base64_Encoder,      "java/util/Base64$Encoder")                                                   \
+  do_intrinsic(_base64_encodeBlock,       java_util_Base64_Encoder, encodeBlock_name, encodeBlock_signature,     F_S)   \
+   do_name(    encodeBlock_name,                                 "encodeBlock")                                         \
+   do_signature(encodeBlock_signature,                           "([BII[BIZ)V")                                         \
+  do_class(java_util_Base64_Decoder,      "java/util/Base64$Decoder")                                                   \
+  do_intrinsic(_base64_decodeBlock,       java_util_Base64_Decoder, decodeBlock_name, decodeBlock_signature,     F_S)   \
+   do_name(    decodeBlock_name,                                 "decodeBlock")                                         \
+   do_signature(decodeBlock_signature,                           "([BII[BIZZ)I")                                        \
+                                                                                                                        \
   /* support for sun.misc.Unsafe */                                                                                     \
   do_class(sun_misc_Unsafe,               "sun/misc/Unsafe")                                                            \
                                                                                                                         \

@@ -29,6 +29,7 @@
 #include "gc_implementation/g1/g1CollectedHeap.hpp"
 #include "gc_implementation/g1/g1AllocRegion.inline.hpp"
 #include "gc_implementation/g1/g1CollectorPolicy.hpp"
+#include "gc_implementation/g1/g1NUMA.inline.hpp"
 #include "gc_implementation/g1/g1SATBCardTableModRefBS.hpp"
 #include "gc_implementation/g1/heapRegionManager.inline.hpp"
 #include "gc_implementation/g1/heapRegionSet.inline.hpp"
@@ -58,12 +59,12 @@ size_t G1CollectedHeap::desired_plab_sz(InCSetState dest) {
 
 HeapWord* G1CollectedHeap::par_allocate_during_gc(InCSetState dest,
                                                   size_t word_size,
-                                                  AllocationContext_t context) {
+                                                  uint node_index) {
   switch (dest.value()) {
     case InCSetState::Young:
-      return survivor_attempt_allocation(word_size, context);
+      return survivor_attempt_allocation(word_size, node_index);
     case InCSetState::Old:
-      return old_attempt_allocation(word_size, context);
+      return old_attempt_allocation(word_size);
     default:
       ShouldNotReachHere();
       return NULL; // Keep some compilers happy
@@ -108,6 +109,10 @@ inline HeapRegion* G1CollectedHeap::heap_region_containing(const T addr) const {
   return hr;
 }
 
+inline bool G1CollectedHeap::is_in_committed(const void* p) const {
+  return is_in_g1_reserved(p) && _hrm.is_available(addr_to_region((HeapWord*)p));
+}
+
 inline void G1CollectedHeap::reset_gc_time_stamp() {
   _gc_time_stamp = 0;
   OrderAccess::fence();
@@ -137,12 +142,12 @@ inline HeapWord* G1CollectedHeap::attempt_allocation(size_t word_size,
   assert(!isHumongous(word_size), "attempt_allocation() should not "
          "be called for humongous allocation requests");
 
-  AllocationContext_t context = AllocationContext::current();
-  HeapWord* result = _allocator->mutator_alloc_region(context)->attempt_allocation(word_size,
-                                                                                   false /* bot_updates */);
+  uint node_index = _numa->index_of_current_thread();
+  HeapWord* result = _allocator->mutator_alloc_region(node_index)->attempt_allocation(word_size,
+                                                                                      false /* bot_updates */);
   if (result == NULL) {
     result = attempt_allocation_slow(word_size,
-                                     context,
+                                     node_index,
                                      gc_count_before_ret,
                                      gclocker_retry_count_ret);
   }
@@ -154,16 +159,16 @@ inline HeapWord* G1CollectedHeap::attempt_allocation(size_t word_size,
 }
 
 inline HeapWord* G1CollectedHeap::survivor_attempt_allocation(size_t word_size,
-                                                              AllocationContext_t context) {
+                                                              uint node_index) {
   assert(!isHumongous(word_size),
          "we should not be seeing humongous-size allocations in this path");
 
-  HeapWord* result = _allocator->survivor_gc_alloc_region(context)->attempt_allocation(word_size,
-                                                                                       false /* bot_updates */);
+  HeapWord* result = _allocator->survivor_gc_alloc_region(node_index)->attempt_allocation(word_size,
+                                                                                          false /* bot_updates */);
   if (result == NULL) {
     MutexLockerEx x(FreeList_lock, Mutex::_no_safepoint_check_flag);
-    result = _allocator->survivor_gc_alloc_region(context)->attempt_allocation_locked(word_size,
-                                                                                      false /* bot_updates */);
+    result = _allocator->survivor_gc_alloc_region(node_index)->attempt_allocation_locked(word_size,
+                                                                                         false /* bot_updates */);
   }
   if (result != NULL) {
     dirty_young_block(result, word_size);
@@ -171,17 +176,16 @@ inline HeapWord* G1CollectedHeap::survivor_attempt_allocation(size_t word_size,
   return result;
 }
 
-inline HeapWord* G1CollectedHeap::old_attempt_allocation(size_t word_size,
-                                                         AllocationContext_t context) {
+inline HeapWord* G1CollectedHeap::old_attempt_allocation(size_t word_size) {
   assert(!isHumongous(word_size),
          "we should not be seeing humongous-size allocations in this path");
 
-  HeapWord* result = _allocator->old_gc_alloc_region(context)->attempt_allocation(word_size,
-                                                                                  true /* bot_updates */);
+  HeapWord* result = _allocator->old_gc_alloc_region()->attempt_allocation(word_size,
+                                                                           true /* bot_updates */);
   if (result == NULL) {
     MutexLockerEx x(FreeList_lock, Mutex::_no_safepoint_check_flag);
-    result = _allocator->old_gc_alloc_region(context)->attempt_allocation_locked(word_size,
-                                                                                 true /* bot_updates */);
+    result = _allocator->old_gc_alloc_region()->attempt_allocation_locked(word_size,
+                                                                          true /* bot_updates */);
   }
   return result;
 }

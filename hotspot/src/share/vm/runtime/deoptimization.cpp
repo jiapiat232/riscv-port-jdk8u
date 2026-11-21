@@ -1303,6 +1303,12 @@ void Deoptimization::load_class_by_index(constantPoolHandle constant_pool, int i
 
 void Deoptimization::load_class_by_index(constantPoolHandle constant_pool, int index) {
   EXCEPTION_MARK;
+  if (THREAD->is_Java_thread() && ((JavaThread*)THREAD)->has_async_condition()) {
+    // Do not invoke Java classloading while an async exception or
+    // _async_unsafe_access_error is pending; JavaCallWrapper would materialize it
+    // and CLEAR_PENDING_EXCEPTION below would discard it.
+    return;
+  }
   load_class_by_index(constant_pool, index, THREAD);
   if (HAS_PENDING_EXCEPTION) {
     // Exception happened during classloading. We ignore the exception here, since it
@@ -1477,10 +1483,20 @@ JRT_ENTRY(void, Deoptimization::uncommon_trap_inner(JavaThread* thread, jint tra
     }
     // (End diagnostic printout.)
 
-    // Load class if necessary
-    if (unloaded_class_index >= 0) {
+    // Load class if necessary (skip when an async condition / pending exception
+    // is already present so JavaCalls during classloading cannot materialize
+    // and lose it; also preserve ThreadDeath if Thread.stop() arrives mid-load).
+    if (unloaded_class_index >= 0 && !thread->has_async_condition() && !HAS_PENDING_EXCEPTION) {
       constantPoolHandle constants(THREAD, trap_method->constants());
-      load_class_by_index(constants, unloaded_class_index);
+      load_class_by_index(constants, unloaded_class_index, THREAD);
+      if (HAS_PENDING_EXCEPTION) {
+        if (!PENDING_EXCEPTION->is_a(SystemDictionary::ThreadDeath_klass())) {
+          CLEAR_PENDING_EXCEPTION;
+        }
+        bool guard_pages_enabled = thread->stack_yellow_zone_enabled();
+        if (!guard_pages_enabled) guard_pages_enabled = thread->reguard_stack();
+        assert(guard_pages_enabled, "stack banging in uncommon trap blob may cause crash");
+      }
     }
 
     // Flush the nmethod if necessary and desirable.

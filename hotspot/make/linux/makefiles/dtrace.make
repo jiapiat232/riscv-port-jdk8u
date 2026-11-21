@@ -39,11 +39,39 @@ else
 # But it does have a SystemTap dtrace compatible sys/sdt.h
 ifneq ($(ALT_SDT_H),)
   SDT_H_FILE = $(ALT_SDT_H)
+  DTRACE_ENABLED = $(shell test -f "$(SDT_H_FILE)" && echo "$(SDT_H_FILE)")
+  REASON = "$(SDT_H_FILE) not found"
+  ifneq ($(DTRACE_ENABLED),)
+    ifneq ($(filter %/sys/sdt.h,$(SDT_H_FILE)),)
+      SDT_H_INC = $(patsubst %/sys/sdt.h,%,$(SDT_H_FILE))
+      ifneq ($(filter-out /usr/include /usr/$(CROSS_COMPILE_ARCH)-linux-gnu/include,$(SDT_H_INC)),)
+        CFLAGS += -idirafter $(SDT_H_INC)
+      endif
+    endif
+  endif
 else
-  SDT_H_FILE = /usr/include/sys/sdt.h
+  SDT_ARCH := $(if $(OPENJDK_TARGET_CPU),$(OPENJDK_TARGET_CPU),$(CROSS_COMPILE_ARCH))
+  SDT_SYSROOT := $(patsubst --sysroot=%,%,$(subst ",,$(filter --sysroot=%,$(SYSROOT_CFLAGS) $(EXTRA_CFLAGS))))
+  ifneq ($(filter-out /,$(SDT_SYSROOT)),)
+    SDT_H_CANDIDATES := \
+      $(SDT_SYSROOT)/usr/include/$(SDT_ARCH)-linux-gnu/sys/sdt.h \
+      $(SDT_SYSROOT)/usr/include/sys/sdt.h
+  else ifneq ($(CROSS_COMPILE_ARCH),)
+    SDT_H_CANDIDATES := \
+      /usr/$(SDT_ARCH)-linux-gnu/include/sys/sdt.h \
+      /usr/include/$(SDT_ARCH)-linux-gnu/sys/sdt.h
+  else
+    SDT_H_CANDIDATES := /usr/include/sys/sdt.h
+  endif
+  SDT_H_FILE := $(firstword $(wildcard $(SDT_H_CANDIDATES)))
+  ifeq ($(SDT_H_FILE),)
+    DTRACE_ENABLED =
+    REASON = "sys/sdt.h not found in $(strip $(SDT_H_CANDIDATES))"
+  else
+    DTRACE_ENABLED = $(SDT_H_FILE)
+    REASON = "$(SDT_H_FILE) not found"
+  endif
 endif
-DTRACE_ENABLED = $(shell test -f $(SDT_H_FILE) && echo $(SDT_H_FILE))
-REASON = "$(SDT_H_FILE) not found"
 
 ifneq ($(DTRACE_ENABLED),)
   CFLAGS += -DDTRACE_ENABLED

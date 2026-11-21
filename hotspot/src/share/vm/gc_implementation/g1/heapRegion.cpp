@@ -26,6 +26,7 @@
 #include "code/nmethod.hpp"
 #include "gc_implementation/g1/g1BlockOffsetTable.inline.hpp"
 #include "gc_implementation/g1/g1CollectedHeap.inline.hpp"
+#include "gc_implementation/g1/g1NUMA.inline.hpp"
 #include "gc_implementation/g1/g1OopClosures.inline.hpp"
 #include "gc_implementation/g1/heapRegion.inline.hpp"
 #include "gc_implementation/g1/heapRegionBounds.inline.hpp"
@@ -37,6 +38,7 @@
 #include "memory/space.inline.hpp"
 #include "oops/oop.inline.hpp"
 #include "runtime/orderAccess.inline.hpp"
+#include "runtime/safepoint.hpp"
 #include "gc_implementation/g1/heapRegionTracer.hpp"
 
 PRAGMA_FORMAT_MUTE_WARNINGS_FOR_GCC
@@ -209,7 +211,12 @@ void HeapRegion::calc_gc_efficiency() {
   // mixed gc.
   double region_elapsed_time_ms =
     g1p->predict_region_elapsed_time_ms(this, false /* for_young_gc */);
-  _gc_efficiency = (double) reclaimable_bytes() / region_elapsed_time_ms;
+  size_t rs_length = SafepointSynchronize::is_at_safepoint()
+                       ? rem_set()->occupied_locked()
+                       : rem_set()->occupied();
+  double rset_penalty_ms = g1p->predict_mixed_rs_scan_time_ms(rs_length) * 0.25;
+  double total_cost_ms = region_elapsed_time_ms + rset_penalty_ms;
+  _gc_efficiency = (double) reclaimable_bytes() / total_cost_ms;
 }
 
 void HeapRegion::set_free() {
@@ -299,6 +306,7 @@ HeapRegion::HeapRegion(uint hrm_index,
                        MemRegion mr) :
     G1OffsetTableContigSpace(sharedOffsetArray, mr),
     _hrm_index(hrm_index),
+    _node_index(G1NodeIndex::InvalidNodeIndex),
     _allocation_context(AllocationContext::system()),
     _humongous_start_region(NULL),
     _in_collection_set(false),
@@ -693,7 +701,13 @@ void HeapRegion::verify_strong_code_roots(VerifyOption vo, bool* failures) const
 
 void HeapRegion::print() const { print_on(gclog_or_tty); }
 void HeapRegion::print_on(outputStream* st) const {
-  st->print("AC%4u", allocation_context());
+  if (UseNUMA) {
+    G1NUMA* numa = G1NUMA::numa();
+    int node_id = (numa != NULL) ? numa->node_id_of_index(node_index()) : -1;
+    st->print(" node %2d", node_id);
+  } else {
+    st->print("AC%4u", allocation_context());
+  }
   st->print(" %2s", get_short_type_str());
   if (in_collection_set())
     st->print(" CS");

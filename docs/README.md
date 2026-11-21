@@ -9,7 +9,7 @@
 ## 文档与任务看板索引
 
 0. [项目任务总看板与实施追踪 (TASK-BOARD.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/TASK-BOARD.md)
-   * 全局阶段进度矩阵（Phase 0 ~ Phase 6 Master Kanban）。
+   * 全局阶段进度矩阵（Phase 0 ~ Phase 11 Master Kanban）。
    * 各阶段编码前专属子看板（Sub-Boards）、细粒度 Sprint 卡片与执行 Checklist。
 
 1. [项目背景与代际断层分析 (01-PROJECT-OVERVIEW-AND-BACKGROUND.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/01-PROJECT-OVERVIEW-AND-BACKGROUND.md)
@@ -101,3 +101,10 @@
    * C2 SuperWord 自动向量化与 [`riscv_v.ad`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/cpu/riscv/vm/riscv_v.ad) 64-bit (`vecD`) / 128-bit (`vecX`) 70+ 向量规则。
    * RVV Vector Crypto 硬件加速桩（`AES` / `CBC` / `GHASH`）与 Phase 9.5 补齐（RVV + `Zvbc` `CRC32`、`copy_memory_v`、`clear_array_v` 与 UTF-16 `String`/`Array` 5 大向量化内联算子）。
    * 跨代移植五大深水区陷阱（`PhaseRenumberLive` 位图失步、ADLC `KILL` vs `TEMP` 顺序铁律、UTF-16 `char` vs `byte` 长度契约等）与全量回归验证。
+
+14. [Phase 11 生产就绪架构指南：性能快路径、RVC、G1 并行与内存归还、NUMA/生态工具链与全量验证实录 (14-PHASE11-PRODUCTION-READINESS-AND-VERIFICATION.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/14-PHASE11-PRODUCTION-READINESS-AND-VERIFICATION.md)
+   * Phase 10.1–10.4B 基线收官桥接（`9d4083b76b..07c71f8712`）与 Phase 11（M1–M6.3，F1–F21）黄金架构边界（`STATIC_CXX=true`、`<= GLIBC_2.27`、零 Lilliput/Loom、零测试源码修改）。
+   * 性能快路径与 RVC 代码密度：[`Bits.unaligned()`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/classes/java/nio/Bits.java) / [`ByteArrayAccess.unaligned()`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/classes/sun/security/provider/ByteArrayAccess.java) 联动 `AvoidUnalignedAccesses`、[`zcrc32.c`](file:///Users/wujiahua/code/riscv-port-jdk8u/jdk/src/share/native/java/util/zip/zlib/zcrc32.c) RV64 64-bit 切片、`-XX:+UseRVC`（默认 `false`）与 `Assembler::CompressibleRegion`（35 条 RV64C 编码器）及残留 `Unimplemented()` 清零。
+   * P2 硬件算子与向量内联：`Zicboz` / `Zicbop` 探测与预取、`Adler32` / `Base64` RVV 内联算子（含 M6.2 前向重叠与 RVV 1.0 §6.2 `2*VLMAX` 边界加固）、C1 `emit_string_compare` 与 `< 1.0` ULP 超越函数汇编桩（`dsin`/`dcos`/`dlog`/`dexp`/`dpow`）。
+   * G1 生产级 GC 与 NUMA：JEP 307 Parallel Full GC (`G1FullCollector`)、JEP 346 周期性 GC 与 `MADV_DONTNEED` 物理内存归还、G1 轻量调优（`JDK-8288966`/`8343189`/`8351405`）、Linux/RISC-V `-XX:+UseNUMA`、`G1NUMA`（JEP 345）与 Phase 10.3 卡表并发竞态根治。
+   * 生态工具链与全量验收：`hsdis-riscv64.so` / Linux `USDT` / 构建变体适配与容器边界、M6.1 & M6.2 15 项深水区修复、双构建无包装 `images/` 与 ABI 验收、30 组 `jtreg` 归档（`hs-compiler-*` `533/0/0`、`jdk-jdi` `148/0/0`、`langtools` `3,122/3,122`）、独立 5 层 E2E（`238/238` / `236/236`）、`AsyncGetCallTrace` + `cgroup v2` 与微基准实测结果。

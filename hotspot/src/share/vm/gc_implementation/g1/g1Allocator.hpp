@@ -30,6 +30,8 @@
 #include "gc_implementation/g1/g1InCSetState.hpp"
 #include "gc_implementation/shared/parGCAllocBuffer.hpp"
 
+class G1NUMA;
+
 // Base class for G1 allocators.
 class G1Allocator : public CHeapObj<mtGC> {
   friend class VMStructs;
@@ -43,19 +45,21 @@ protected:
 public:
    G1Allocator(G1CollectedHeap* heap) :
      _g1h(heap), _summary_bytes_used(0) { }
+   virtual ~G1Allocator() { }
 
    static G1Allocator* create_allocator(G1CollectedHeap* g1h);
 
-   virtual void init_mutator_alloc_region() = 0;
-   virtual void release_mutator_alloc_region() = 0;
+   virtual void init_mutator_alloc_regions() = 0;
+   virtual void release_mutator_alloc_regions() = 0;
 
    virtual void init_gc_alloc_regions(EvacuationInfo& evacuation_info) = 0;
    virtual void release_gc_alloc_regions(uint no_of_gc_workers, EvacuationInfo& evacuation_info) = 0;
    virtual void abandon_gc_alloc_regions() = 0;
 
-   virtual MutatorAllocRegion*    mutator_alloc_region(AllocationContext_t context) = 0;
-   virtual SurvivorGCAllocRegion* survivor_gc_alloc_region(AllocationContext_t context) = 0;
-   virtual OldGCAllocRegion*      old_gc_alloc_region(AllocationContext_t context) = 0;
+   virtual MutatorAllocRegion*    mutator_alloc_region(uint node_index) = 0;
+   virtual SurvivorGCAllocRegion* survivor_gc_alloc_region(uint node_index) = 0;
+   virtual OldGCAllocRegion*      old_gc_alloc_region() = 0;
+   virtual uint                   survivor_gc_alloc_regions_count() const = 0;
    virtual size_t                 used() = 0;
    virtual bool                   is_retained_old_region(HeapRegion* hr) = 0;
 
@@ -92,12 +96,15 @@ public:
 // The default allocator for G1.
 class G1DefaultAllocator : public G1Allocator {
 protected:
-  // Alloc region used to satisfy mutator allocation requests.
-  MutatorAllocRegion _mutator_alloc_region;
+  G1NUMA* _numa;
+  uint _num_alloc_regions;
 
-  // Alloc region used to satisfy allocation requests by the GC for
-  // survivor objects.
-  SurvivorGCAllocRegion _survivor_gc_alloc_region;
+  // Alloc regions used to satisfy mutator allocation requests (one per active NUMA node).
+  MutatorAllocRegion* _mutator_alloc_regions;
+
+  // Alloc regions used to satisfy allocation requests by the GC for
+  // survivor objects (one per active NUMA node).
+  SurvivorGCAllocRegion* _survivor_gc_alloc_regions;
 
   // Alloc region used to satisfy allocation requests by the GC for
   // old objects.
@@ -105,10 +112,11 @@ protected:
 
   HeapRegion* _retained_old_gc_alloc_region;
 public:
-  G1DefaultAllocator(G1CollectedHeap* heap) : G1Allocator(heap), _retained_old_gc_alloc_region(NULL) { }
+  G1DefaultAllocator(G1CollectedHeap* heap);
+  virtual ~G1DefaultAllocator();
 
-  virtual void init_mutator_alloc_region();
-  virtual void release_mutator_alloc_region();
+  virtual void init_mutator_alloc_regions();
+  virtual void release_mutator_alloc_regions();
 
   virtual void init_gc_alloc_regions(EvacuationInfo& evacuation_info);
   virtual void release_gc_alloc_regions(uint no_of_gc_workers, EvacuationInfo& evacuation_info);
@@ -118,16 +126,28 @@ public:
     return _retained_old_gc_alloc_region == hr;
   }
 
-  virtual MutatorAllocRegion* mutator_alloc_region(AllocationContext_t context) {
-    return &_mutator_alloc_region;
+  virtual MutatorAllocRegion* mutator_alloc_region(uint node_index) {
+    assert(node_index < _num_alloc_regions,
+           err_msg("Invalid index: %u or NULL", node_index));
+    return &_mutator_alloc_regions[node_index];
   }
 
-  virtual SurvivorGCAllocRegion* survivor_gc_alloc_region(AllocationContext_t context) {
-    return &_survivor_gc_alloc_region;
+  virtual SurvivorGCAllocRegion* survivor_gc_alloc_region(uint node_index) {
+    assert(node_index < _num_alloc_regions,
+           err_msg("Invalid index: %u or NULL", node_index));
+    return &_survivor_gc_alloc_regions[node_index];
   }
 
-  virtual OldGCAllocRegion* old_gc_alloc_region(AllocationContext_t context) {
+  virtual OldGCAllocRegion* old_gc_alloc_region() {
     return &_old_gc_alloc_region;
+  }
+
+  virtual uint survivor_gc_alloc_regions_count() const {
+    uint total = 0;
+    for (uint i = 0; i < _num_alloc_regions; i++) {
+      total += _survivor_gc_alloc_regions[i].count();
+    }
+    return total;
   }
 
   virtual size_t used() {
@@ -135,10 +155,12 @@ public:
            "Should be owned on this thread's behalf.");
     size_t result = _summary_bytes_used;
 
-    // Read only once in case it is set to NULL concurrently
-    HeapRegion* hr = mutator_alloc_region(AllocationContext::current())->get();
-    if (hr != NULL) {
-      result += hr->used();
+    for (uint i = 0; i < _num_alloc_regions; i++) {
+      // Read only once in case it is set to NULL concurrently
+      HeapRegion* hr = mutator_alloc_region(i)->get();
+      if (hr != NULL) {
+        result += hr->used();
+      }
     }
     return result;
   }
@@ -147,6 +169,7 @@ public:
 class G1ParGCAllocBuffer: public ParGCAllocBuffer {
 private:
   bool _retired;
+  bool _may_double;
 
 public:
   G1ParGCAllocBuffer(size_t gclab_word_size);
@@ -154,9 +177,12 @@ public:
     guarantee(_retired, "Allocation buffer has not been retired");
   }
 
+  bool may_double() const { return _may_double; }
+
   virtual void set_buf(HeapWord* buf) {
     ParGCAllocBuffer::set_buf(buf);
     _retired = false;
+    _may_double = true;
   }
 
   virtual void retire(bool end_of_gc, bool retain) {
@@ -187,7 +213,7 @@ protected:
   void add_to_undo_waste(size_t waste)         { _undo_waste += waste; }
 
   virtual void retire_alloc_buffers() = 0;
-  virtual G1ParGCAllocBuffer* alloc_buffer(InCSetState dest, AllocationContext_t context) = 0;
+  virtual G1ParGCAllocBuffer* alloc_buffer(InCSetState dest, uint node_index) = 0;
 
   // Calculate the survivor space object alignment in bytes. Returns that or 0 if
   // there are no restrictions on survivor alignment.
@@ -208,6 +234,7 @@ public:
     _g1h(g1h), _survivor_alignment_bytes(calc_survivor_alignment_bytes()),
     _alloc_buffer_waste(0), _undo_waste(0) {
   }
+  virtual ~G1ParGCAllocator() { }
 
   static G1ParGCAllocator* create_allocator(G1CollectedHeap* g1h);
 
@@ -219,14 +246,14 @@ public:
   // not successful.
   HeapWord* allocate_direct_or_new_plab(InCSetState dest,
                                         size_t word_sz,
-                                        AllocationContext_t context);
+                                        uint node_index);
 
   // Allocate word_sz words in the PLAB of dest.  Returns the address of the
   // allocated memory, NULL if not successful.
   HeapWord* plab_allocate(InCSetState dest,
                           size_t word_sz,
-                          AllocationContext_t context) {
-    G1ParGCAllocBuffer* buffer = alloc_buffer(dest, context);
+                          uint node_index) {
+    G1ParGCAllocBuffer* buffer = alloc_buffer(dest, node_index);
     if (_survivor_alignment_bytes == 0) {
       return buffer->allocate(word_sz);
     } else {
@@ -235,19 +262,20 @@ public:
   }
 
   HeapWord* allocate(InCSetState dest, size_t word_sz,
-                     AllocationContext_t context) {
-    HeapWord* const obj = plab_allocate(dest, word_sz, context);
+                     uint node_index) {
+    HeapWord* const obj = plab_allocate(dest, word_sz, node_index);
     if (obj != NULL) {
       return obj;
     }
-    return allocate_direct_or_new_plab(dest, word_sz, context);
+    return allocate_direct_or_new_plab(dest, word_sz, node_index);
   }
 
-  void undo_allocation(InCSetState dest, HeapWord* obj, size_t word_sz, AllocationContext_t context) {
-    if (alloc_buffer(dest, context)->contains(obj)) {
-      assert(alloc_buffer(dest, context)->contains(obj + word_sz - 1),
+  void undo_allocation(InCSetState dest, HeapWord* obj, size_t word_sz, uint node_index) {
+    G1ParGCAllocBuffer* buffer = alloc_buffer(dest, node_index);
+    if (buffer->contains(obj)) {
+      assert(buffer->contains(obj + word_sz - 1),
              "should contain whole object");
-      alloc_buffer(dest, context)->undo_allocation(obj, word_sz);
+      buffer->undo_allocation(obj, word_sz);
     } else {
       CollectedHeap::fill_with_object(obj, word_sz);
       add_to_undo_waste(word_sz);
@@ -256,22 +284,28 @@ public:
 };
 
 class G1DefaultParGCAllocator : public G1ParGCAllocator {
-  G1ParGCAllocBuffer  _surviving_alloc_buffer;
-  G1ParGCAllocBuffer  _tenured_alloc_buffer;
-  G1ParGCAllocBuffer* _alloc_buffers[InCSetState::Num];
+  const uint           _num_alloc_buffers;
+  G1ParGCAllocBuffer** _surviving_alloc_buffers;
+  G1ParGCAllocBuffer   _tenured_alloc_buffer;
 
 public:
   G1DefaultParGCAllocator(G1CollectedHeap* g1h);
+  virtual ~G1DefaultParGCAllocator();
 
-  virtual G1ParGCAllocBuffer* alloc_buffer(InCSetState dest, AllocationContext_t context) {
+  virtual G1ParGCAllocBuffer* alloc_buffer(InCSetState dest, uint node_index) {
     assert(dest.is_valid(),
            err_msg("Allocation buffer index out-of-bounds: " CSETSTATE_FORMAT, dest.value()));
-    assert(_alloc_buffers[dest.value()] != NULL,
-           err_msg("Allocation buffer is NULL: " CSETSTATE_FORMAT, dest.value()));
-    return _alloc_buffers[dest.value()];
+    if (dest.is_young()) {
+      assert(node_index < _num_alloc_buffers,
+             err_msg("Node index %u out of bounds (%u)", node_index, _num_alloc_buffers));
+      return _surviving_alloc_buffers[node_index];
+    } else {
+      assert(dest.is_old(), err_msg("Unexpected dest: " CSETSTATE_FORMAT, dest.value()));
+      return &_tenured_alloc_buffer;
+    }
   }
 
-  virtual void retire_alloc_buffers() ;
+  virtual void retire_alloc_buffers();
 };
 
 #endif // SHARE_VM_GC_IMPLEMENTATION_G1_G1ALLOCATOR_HPP

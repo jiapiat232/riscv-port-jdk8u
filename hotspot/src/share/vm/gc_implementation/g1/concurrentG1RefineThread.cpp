@@ -107,6 +107,8 @@ void ConcurrentG1RefineThread::run_young_rs_sampling() {
   while(!_should_terminate) {
     sample_young_list_rs_lengths();
 
+    G1CollectedHeap::heap()->check_for_periodic_gc();
+
     if (os::supports_vtime()) {
       _vtime_accum = (os::elapsedVTime() - _vtime_start);
     } else {
@@ -117,7 +119,17 @@ void ConcurrentG1RefineThread::run_young_rs_sampling() {
     if (_should_terminate) {
       break;
     }
-    _monitor->wait(Mutex::_no_safepoint_check_flag, G1ConcRefinementServiceIntervalMillis);
+    intx wait_ms = G1ConcRefinementServiceIntervalMillis;
+    const uintx periodic_interval = G1PeriodicGCInterval;
+    if (periodic_interval > 0) {
+      intx periodic_wait = (intx)MIN2<uintx>(periodic_interval, (uintx)max_intx);
+      if (wait_ms > 0) {
+        wait_ms = MIN2<intx>(wait_ms, periodic_wait);
+      } else {
+        wait_ms = periodic_wait;
+      }
+    }
+    _monitor->wait(Mutex::_no_safepoint_check_flag, (long)wait_ms);
   }
 }
 

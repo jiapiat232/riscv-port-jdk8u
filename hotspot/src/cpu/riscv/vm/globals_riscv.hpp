@@ -68,9 +68,7 @@ define_pd_global(uintx, CMSYoungGenPerWorker,    64*M);  // default max size of 
 
 define_pd_global(uintx, TypeProfileLevel,        111);
 
-#if defined(COMPILER1) || defined(COMPILER2)
 define_pd_global(intx, InlineSmallCode,          1000);
-#endif
 
 #define ARCH_FLAGS(develop, product, diagnostic, experimental, notproduct) \
   product(bool, NearCpool, true,                                           \
@@ -89,6 +87,12 @@ define_pd_global(intx, InlineSmallCode,          1000);
           "Use Zbs instructions")                                          \
   product(bool, UseZicond, false,                                          \
           "Use Zicond instructions")                                       \
+  product(bool, UseZicboz, false,                                          \
+          "Use Zicboz instructions")                                       \
+  product(bool, UseZicbop, false,                                          \
+          "Use Zicbop instructions")                                       \
+  product(intx, CacheLineSize, 64,                                         \
+          "Size of cache line in bytes")                                   \
   product(bool, UseZvbb, false,                                            \
           "Use Zvbb instructions")                                         \
   product(bool, UseZvbc, false,                                            \

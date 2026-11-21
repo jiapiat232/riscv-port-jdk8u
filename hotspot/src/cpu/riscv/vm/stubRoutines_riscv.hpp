@@ -35,8 +35,8 @@ static bool returns_to_call_stub(address return_pc) {
 }
 
 enum platform_dependent_constants {
-  code_size1 = 30000,
-  code_size2 = 80000
+  code_size1 = 40000,
+  code_size2 = 120000
 };
 
 class riscv {
@@ -55,9 +55,18 @@ class riscv {
   static address _string_indexof_linear_ul;
   static address _large_byte_array_inflate;
 
+  static address _dsin;
+  static address _dcos;
+  static address _dlog;
+  static address _dexp;
+  static address _dpow;
+
   static bool _completed;
 
   static juint _crc_table[];
+  static const uint64_t _math_consts[];
+  static const uint64_t _math_exp2_table[];
+  static const uint64_t _math_log2_table[];
 
  public:
   static address get_zero_longs() {
@@ -107,6 +116,16 @@ class riscv {
   static address large_byte_array_inflate() {
     return _large_byte_array_inflate;
   }
+
+  static address dsin() { return _dsin; }
+  static address dcos() { return _dcos; }
+  static address dlog() { return _dlog; }
+  static address dexp() { return _dexp; }
+  static address dpow() { return _dpow; }
+
+  static address math_consts_addr()     { return (address)_math_consts; }
+  static address math_exp2_table_addr() { return (address)_math_exp2_table; }
+  static address math_log2_table_addr() { return (address)_math_log2_table; }
 
   static bool complete() {
     return _completed;

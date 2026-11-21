@@ -252,6 +252,9 @@ class LIRGenerator: public InstructionVisitor, public BlockClosure {
   void do_FPIntrinsics(Intrinsic* x);
   void do_Reference_get(Intrinsic* x);
   void do_update_CRC32(Intrinsic* x);
+#ifdef TARGET_ARCH_riscv
+  void do_update_Adler32(Intrinsic* x);
+#endif
 
   void do_UnsafePrefetch(UnsafePrefetch* x, bool is_store);
 

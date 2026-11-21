@@ -46,11 +46,14 @@ class VM_Version : public Abstract_VM_Version {
     CPU_ZVBB   = (1 << 11),
     CPU_ZVBC   = (1 << 12),
     CPU_ZVKG   = (1 << 13),
-    CPU_ZVKNED = (1 << 14)
+    CPU_ZVKNED = (1 << 14),
+    CPU_ZICBOZ = (1 << 15),
+    CPU_ZICBOP = (1 << 16)
   };
 
  protected:
   static int _cpuFeatures;
+  static int _zicboz_block_size;
   static const char* _features_str;
 
   static void determine_features();
@@ -74,6 +77,9 @@ class VM_Version : public Abstract_VM_Version {
   static bool supports_zvbc()   { return (_cpuFeatures & CPU_ZVBC) != 0; }
   static bool supports_zvkg()   { return (_cpuFeatures & CPU_ZVKG) != 0; }
   static bool supports_zvkned() { return (_cpuFeatures & CPU_ZVKNED) != 0; }
+  static bool supports_zicboz() { return (_cpuFeatures & CPU_ZICBOZ) != 0; }
+  static bool supports_zicbop() { return (_cpuFeatures & CPU_ZICBOP) != 0; }
+  static int  zicboz_block_size() { return _zicboz_block_size; }
   static bool supports_cx8()    { return true; }
 };
 

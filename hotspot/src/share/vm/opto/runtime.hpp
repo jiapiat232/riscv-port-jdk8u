@@ -314,6 +314,10 @@ private:
   static const TypeFunc* ghash_processBlocks_Type();
 
   static const TypeFunc* updateBytesCRC32_Type();
+  static const TypeFunc* updateBytesAdler32_Type();
+
+  static const TypeFunc* base64_encodeBlock_Type();
+  static const TypeFunc* base64_decodeBlock_Type();
 
   // leaf on stack replacement interpreter accessor types
   static const TypeFunc* osr_end_Type();

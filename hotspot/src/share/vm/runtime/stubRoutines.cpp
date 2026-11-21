@@ -135,6 +135,10 @@ address StubRoutines::_sha512_implCompressMB = NULL;
 
 address StubRoutines::_updateBytesCRC32 = NULL;
 address StubRoutines::_crc_table_adr = NULL;
+address StubRoutines::_updateBytesAdler32 = NULL;
+
+address StubRoutines::_base64_encodeBlock = NULL;
+address StubRoutines::_base64_decodeBlock = NULL;
 
 address StubRoutines::_multiplyToLen = NULL;
 address StubRoutines::_squareToLen = NULL;

@@ -213,10 +213,11 @@ void G1RootProcessor::evacuate_roots(OopClosure* scan_non_heap_roots,
 
 void G1RootProcessor::process_strong_roots(OopClosure* oops,
                                            CLDClosure* clds,
-                                           CodeBlobClosure* blobs) {
+                                           CodeBlobClosure* blobs,
+                                           uint worker_i) {
 
-  process_java_roots(oops, clds, clds, NULL, blobs, NULL, 0);
-  process_vm_roots(oops, NULL, NULL, 0);
+  process_java_roots(oops, clds, clds, NULL, blobs, NULL, worker_i);
+  process_vm_roots(oops, NULL, NULL, worker_i);
 
   _process_strong_tasks.all_tasks_completed();
 }
@@ -224,30 +225,33 @@ void G1RootProcessor::process_strong_roots(OopClosure* oops,
 void G1RootProcessor::process_all_roots(OopClosure* oops,
                                         CLDClosure* clds,
                                         CodeBlobClosure* blobs,
-                                        bool process_string_table) {
+                                        bool process_string_table,
+                                        uint worker_i) {
 
-  process_java_roots(oops, NULL, clds, clds, NULL, NULL, 0);
-  process_vm_roots(oops, oops, NULL, 0);
+  process_java_roots(oops, NULL, clds, clds, NULL, NULL, worker_i);
+  process_vm_roots(oops, oops, NULL, worker_i);
 
   if (process_string_table) {
-    process_string_table_roots(oops, NULL, 0);
+    process_string_table_roots(oops, NULL, worker_i);
    }
-  process_code_cache_roots(blobs, NULL, 0);
+  process_code_cache_roots(blobs, NULL, worker_i);
 
   _process_strong_tasks.all_tasks_completed();
 }
 
 void G1RootProcessor::process_all_roots(OopClosure* oops,
                                         CLDClosure* clds,
-                                        CodeBlobClosure* blobs) {
-  process_all_roots(oops, clds, blobs, true);
+                                        CodeBlobClosure* blobs,
+                                        uint worker_i) {
+  process_all_roots(oops, clds, blobs, true, worker_i);
 }
 
 void G1RootProcessor::process_all_roots_no_string_table(OopClosure* oops,
                                                         CLDClosure* clds,
-                                                        CodeBlobClosure* blobs) {
+                                                        CodeBlobClosure* blobs,
+                                                        uint worker_i) {
   assert(!ClassUnloading, "Should only be used when class unloading is disabled");
-  process_all_roots(oops, clds, blobs, false);
+  process_all_roots(oops, clds, blobs, false, worker_i);
 }
 
 

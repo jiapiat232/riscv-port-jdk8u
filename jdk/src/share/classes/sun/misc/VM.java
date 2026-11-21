@@ -208,6 +208,14 @@ public class VM {
         return pageAlignDirectMemory;
     }
 
+    // Indicates whether unaligned memory accesses should be avoided.
+    // Controlled by -XX:[+-]AvoidUnalignedAccesses on RISC-V.
+    private static boolean avoidUnalignedAccesses = false;
+
+    public static boolean avoidUnalignedAccesses() {
+        return avoidUnalignedAccesses;
+    }
+
     // A user-settable boolean to determine whether ClassLoader.loadClass should
     // accept array syntax.  This value may be changed during VM initialization
     // via the system property "sun.lang.ClassLoader.allowArraySyntax".
@@ -297,6 +305,11 @@ public class VM {
         s = (String)props.remove("sun.nio.PageAlignDirectMemory");
         if ("true".equals(s))
             pageAlignDirectMemory = true;
+
+        // Check if unaligned memory accesses should be avoided
+        s = (String)props.remove("sun.nio.avoidUnalignedAccesses");
+        if ("true".equals(s))
+            avoidUnalignedAccesses = true;
 
         // Set a boolean to determine whether ClassLoader.loadClass accepts
         // array syntax.  This value is controlled by the system property

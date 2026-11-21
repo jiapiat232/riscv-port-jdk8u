@@ -50,6 +50,7 @@ void InlineCacheBuffer::assemble_ic_buffer_code(address code_begin, void* cached
   ResourceMark rm;
   CodeBuffer      code(code_begin, ic_stub_code_size());
   MacroAssembler* masm            = new MacroAssembler(&code);
+  Assembler::NoCompressibleRegion ncr(masm);
   // Note: even though the code contains an embedded value, we do not need reloc info
   // because the value is unchanged over the lifetime of the stub.
   Label l;

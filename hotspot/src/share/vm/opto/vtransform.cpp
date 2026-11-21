@@ -317,7 +317,7 @@ void VTransform::apply() {
   cl->mark_passed_slp();
   cl->mark_loop_vectorized();
 
-  if (UseSubwordForMaxVector && max_byte_width > 0 && vloop().is_pre_loop_end_found()) {
+  if (max_byte_width > 0) {
     C->set_max_vector_size(MAX2(C->max_vector_size(), (int)max_byte_width));
   }
 
@@ -382,6 +382,37 @@ void VTransform::apply_vectorization_for_each_vtnode(uint& max_vector_length, ui
           }
         }
         igvn.replace_input_of(head, LoopNode::LoopBackControl, last_mem);
+      }
+    }
+  }
+
+  // Also update any outside-loop or MergeMem uses of non-tail packed StoreNodes
+  // (e.g. unrolled intermediate StoreNodes referenced by post-loop Phis/MergeMems).
+  for (int i = 0; i < schedule.length(); i++) {
+    VTransformStoreVectorNode* stv = schedule.at(i)->isa_StoreVector();
+    if (stv != nullptr) {
+      Node* svn = apply_state.transformed_node(stv);
+      const Node_List& nodes = stv->nodes();
+      for (uint k = 0; k < nodes.size(); k++) {
+        Node* old_store = nodes.at(k);
+        if (old_store != nullptr) {
+          igvn._worklist.push(old_store);
+          Unique_Node_List uses_to_update;
+          for (DUIterator_Fast imax, j = old_store->fast_outs(imax); j < imax; j++) {
+            Node* use = old_store->fast_out(j);
+            if (use != svn && use->_idx < max_old_node_idx && (!vloop().in_bb(use) || use->is_MergeMem())) {
+              uses_to_update.push(use);
+            }
+          }
+          for (uint u = 0; u < uses_to_update.size(); u++) {
+            Node* use = uses_to_update.at(u);
+            for (uint in_idx = 1; in_idx < use->req(); in_idx++) {
+              if (use->in(in_idx) == old_store) {
+                igvn.replace_input_of(use, in_idx, svn);
+              }
+            }
+          }
+        }
       }
     }
   }

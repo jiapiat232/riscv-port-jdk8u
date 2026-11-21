@@ -327,6 +327,10 @@ class LibraryCallKit : public GraphKit {
   bool inline_updateCRC32();
   bool inline_updateBytesCRC32();
   bool inline_updateByteBufferCRC32();
+  bool inline_updateBytesAdler32();
+  bool inline_updateByteBufferAdler32();
+  bool inline_base64_encodeBlock();
+  bool inline_base64_decodeBlock();
   bool inline_multiplyToLen();
   bool inline_squareToLen();
   bool inline_mulAdd();
@@ -624,6 +628,22 @@ CallGenerator* Compile::make_vm_intrinsic(ciMethod* m, bool is_virtual) {
   case vmIntrinsics::_updateBytesCRC32:
   case vmIntrinsics::_updateByteBufferCRC32:
     if (!UseCRC32Intrinsics) return NULL;
+    break;
+
+  case vmIntrinsics::_updateBytesAdler32:
+  case vmIntrinsics::_updateByteBufferAdler32:
+    if (!UseAdler32Intrinsics) return NULL;
+    if (StubRoutines::updateBytesAdler32() == NULL) return NULL;
+    break;
+
+  case vmIntrinsics::_base64_encodeBlock:
+    if (!UseBASE64Intrinsics) return NULL;
+    if (StubRoutines::base64_encodeBlock() == NULL) return NULL;
+    break;
+
+  case vmIntrinsics::_base64_decodeBlock:
+    if (!UseBASE64Intrinsics) return NULL;
+    if (StubRoutines::base64_decodeBlock() == NULL) return NULL;
     break;
 
   case vmIntrinsics::_incrementExactI:
@@ -1038,6 +1058,16 @@ bool LibraryCallKit::try_to_inline(int predicate) {
     return inline_updateBytesCRC32();
   case vmIntrinsics::_updateByteBufferCRC32:
     return inline_updateByteBufferCRC32();
+
+  case vmIntrinsics::_updateBytesAdler32:
+    return inline_updateBytesAdler32();
+  case vmIntrinsics::_updateByteBufferAdler32:
+    return inline_updateByteBufferAdler32();
+
+  case vmIntrinsics::_base64_encodeBlock:
+    return inline_base64_encodeBlock();
+  case vmIntrinsics::_base64_decodeBlock:
+    return inline_base64_decodeBlock();
 
   case vmIntrinsics::_profileBoolean:
     return inline_profileBoolean();
@@ -1952,6 +1982,9 @@ bool LibraryCallKit::inline_pow() {
   // set control to if_false since we will now process the false branch
   set_control(if_false);
 
+#ifdef RISCV
+  result = _gvn.transform(new (C) PowDNode(C, control(), x, y));
+#else
   if (!too_many_traps(Deoptimization::Reason_intrinsic)) {
     // Short form: skip the fancy tests and just check for NaN result.
     result = _gvn.transform(new (C) PowDNode(C, control(), x, y));
@@ -2076,6 +2109,7 @@ bool LibraryCallKit::inline_pow() {
   }
 
   result = finish_pow_exp(result, x, y, OptoRuntime::Math_DD_D_Type(), CAST_FROM_FN_PTR(address, SharedRuntime::dpow), "POW");
+#endif
 
   // control from finish_pow_exp is now input to the region node
   region_node->set_req(2, control());
@@ -6448,6 +6482,282 @@ bool LibraryCallKit::inline_updateByteBufferCRC32() {
                              crc, src_start, length);
   }
   Node* result = _gvn.transform(new (C) ProjNode(call, TypeFunc::Parms));
+  set_result(result);
+  return true;
+}
+
+/**
+ * Calculate Adler32 for byte[] array.
+ * int java.util.zip.Adler32.updateBytes(int adler, byte[] buf, int off, int len)
+ */
+bool LibraryCallKit::inline_updateBytesAdler32() {
+  assert(UseAdler32Intrinsics, "need Adler32 intrinsics support");
+  assert(callee()->signature()->size() == 4, "updateBytes has 4 parameters");
+  Node* adler   = argument(0); // type: int
+  Node* src     = argument(1); // type: oop
+  Node* offset  = argument(2); // type: int
+  Node* length  = argument(3); // type: int
+
+  const Type* src_type = src->Value(&_gvn);
+  const TypeAryPtr* top_src = src_type->isa_aryptr();
+  if (top_src == NULL || top_src->klass() == NULL) {
+    return false;
+  }
+
+  BasicType src_elem = top_src->klass()->as_array_klass()->element_type()->basic_type();
+  if (src_elem != T_BYTE) {
+    return false;
+  }
+
+  Node* src_start = array_element_address(src, offset, src_elem);
+
+  address stubAddr = StubRoutines::updateBytesAdler32();
+  if (stubAddr == NULL) return false;
+  const char* stubName = "updateBytesAdler32";
+  Node* call;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    call = make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::updateBytesAdler32_Type(),
+                             stubAddr, stubName, TypePtr::BOTTOM,
+                             adler XTOP, src_start, length XTOP);
+  } else {
+    call = make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::updateBytesAdler32_Type(),
+                             stubAddr, stubName, TypePtr::BOTTOM,
+                             adler, src_start, length);
+  }
+  Node* result = _gvn.transform(new (C) ProjNode(call, TypeFunc::Parms));
+  set_result(result);
+  return true;
+}
+
+/**
+ * Calculate Adler32 for ByteBuffer.
+ * int java.util.zip.Adler32.updateByteBuffer(int adler, long buf, int off, int len)
+ */
+bool LibraryCallKit::inline_updateByteBufferAdler32() {
+  assert(UseAdler32Intrinsics, "need Adler32 intrinsics support");
+  assert(callee()->signature()->size() == 5, "updateByteBuffer has 4 parameters and one is long");
+  Node* adler   = argument(0); // type: int
+  Node* src     = argument(1); // type: long
+  Node* offset  = argument(3); // type: int
+  Node* length  = argument(4); // type: int
+
+  src = ConvL2X(src);
+  Node* base = _gvn.transform(new (C) CastX2PNode(src));
+  offset = ConvI2X(offset);
+
+  Node* src_start = basic_plus_adr(top(), base, offset);
+
+  address stubAddr = StubRoutines::updateBytesAdler32();
+  if (stubAddr == NULL) return false;
+  const char* stubName = "updateBytesAdler32";
+  Node* call;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    call = make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::updateBytesAdler32_Type(),
+                             stubAddr, stubName, TypePtr::BOTTOM,
+                             adler XTOP, src_start, length XTOP);
+  } else {
+    call = make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::updateBytesAdler32_Type(),
+                             stubAddr, stubName, TypePtr::BOTTOM,
+                             adler, src_start, length);
+  }
+  Node* result = _gvn.transform(new (C) ProjNode(call, TypeFunc::Parms));
+  set_result(result);
+  return true;
+}
+
+/**
+ * Base64 encodeBlock intrinsic.
+ * void java.util.Base64$Encoder.encodeBlock(byte[] src, int sp, int sl, byte[] dst, int dp, boolean isURL)
+ */
+bool LibraryCallKit::inline_base64_encodeBlock() {
+  assert(UseBASE64Intrinsics, "need BASE64 intrinsics support");
+  assert(callee()->signature()->size() == 6, "encodeBlock has 6 parameters");
+
+  address stubAddr = StubRoutines::base64_encodeBlock();
+  if (stubAddr == NULL) return false;
+  const char* stubName = "base64_encodeBlock";
+
+  Node* src   = argument(0);
+  Node* sp    = argument(1);
+  Node* sl    = argument(2);
+  Node* dst   = argument(3);
+  Node* dp    = argument(4);
+  Node* isURL = argument(5);
+
+  const Type* src_type = src->Value(&_gvn);
+  const Type* dst_type = dst->Value(&_gvn);
+  const TypeAryPtr* top_src = src_type->isa_aryptr();
+  const TypeAryPtr* top_dst = dst_type->isa_aryptr();
+  if (top_src == NULL || top_src->klass() == NULL ||
+      top_dst == NULL || top_dst->klass() == NULL) {
+    return false;
+  }
+  BasicType src_elem = top_src->klass()->as_array_klass()->element_type()->basic_type();
+  BasicType dst_elem = top_dst->klass()->as_array_klass()->element_type()->basic_type();
+  if (src_elem != T_BYTE || dst_elem != T_BYTE) {
+    return false;
+  }
+
+  Node* len = NULL;
+  {
+    PreserveReexecuteState preexecs(this);
+    jvms()->set_should_reexecute(true);
+
+    src = null_check(src, T_ARRAY);
+    dst = null_check(dst, T_ARRAY);
+    if (stopped()) return true;
+
+    RegionNode* slow_region = new (C) RegionNode(1);
+    generate_negative_guard(sp, slow_region, &sp);
+    len = _gvn.transform(new (C) SubINode(sl, sp));
+    generate_negative_guard(len, slow_region, &len);
+    generate_limit_guard(sp, len, load_array_length(src), slow_region);
+    generate_negative_guard(dp, slow_region, &dp);
+
+    Node* mod3 = _gvn.transform(new (C) ModINode(NULL, len, intcon(3)));
+    Node* cmp_mod = _gvn.transform(new (C) CmpINode(mod3, intcon(0)));
+    Node* bol_mod = _gvn.transform(new (C) BoolNode(cmp_mod, BoolTest::ne));
+    generate_guard(bol_mod, slow_region, PROB_MIN);
+
+    Node* dst_len = load_array_length(dst);
+    generate_limit_guard(dp, intcon(0), dst_len, slow_region);
+    Node* dst_rem  = _gvn.transform(new (C) SubINode(dst_len, dp));
+    Node* dst_cap  = _gvn.transform(new (C) DivINode(NULL, dst_rem, intcon(4)));
+    Node* triplets = _gvn.transform(new (C) DivINode(NULL, len, intcon(3)));
+    Node* cmp_cap  = _gvn.transform(new (C) CmpINode(dst_cap, triplets));
+    Node* bol_cap  = _gvn.transform(new (C) BoolNode(cmp_cap, BoolTest::lt));
+    generate_guard(bol_cap, slow_region, PROB_MIN);
+
+    if (slow_region->req() > 1) {
+      record_for_igvn(slow_region);
+      PreserveJVMState pjvms(this);
+      set_control(_gvn.transform(slow_region));
+      set_i_o(i_o());
+      uncommon_trap(Deoptimization::Reason_intrinsic,
+                    Deoptimization::Action_maybe_recompile);
+    }
+    if (stopped()) return true;
+  }
+
+  Node* src_start = array_element_address(src, sp, T_BYTE);
+  Node* dst_start = array_element_address(dst, dp, T_BYTE);
+
+  if (CCallingConventionRequiresIntsAsLongs) {
+    make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::base64_encodeBlock_Type(),
+                      stubAddr, stubName, TypePtr::BOTTOM,
+                      src_start, len XTOP, dst_start, isURL XTOP);
+  } else {
+    make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::base64_encodeBlock_Type(),
+                      stubAddr, stubName, TypePtr::BOTTOM,
+                      src_start, len, dst_start, isURL);
+  }
+  return true;
+}
+
+/**
+ * Base64 decodeBlock intrinsic.
+ * int java.util.Base64$Decoder.decodeBlock(byte[] src, int sp, int sl, byte[] dst, int dp, boolean isURL, boolean isMIME)
+ */
+bool LibraryCallKit::inline_base64_decodeBlock() {
+  assert(UseBASE64Intrinsics, "need BASE64 intrinsics support");
+  assert(callee()->signature()->size() == 7, "decodeBlock has 7 parameters");
+
+  address stubAddr = StubRoutines::base64_decodeBlock();
+  if (stubAddr == NULL) return false;
+  const char* stubName = "base64_decodeBlock";
+
+  Node* src   = argument(0);
+  Node* sp    = argument(1);
+  Node* sl    = argument(2);
+  Node* dst   = argument(3);
+  Node* dp    = argument(4);
+  Node* isURL = argument(5);
+  // argument(6) is isMIME: stub stops at the first non-Base64 char regardless
+
+  const Type* src_type = src->Value(&_gvn);
+  const Type* dst_type = dst->Value(&_gvn);
+  const TypeAryPtr* top_src = src_type->isa_aryptr();
+  const TypeAryPtr* top_dst = dst_type->isa_aryptr();
+  if (top_src == NULL || top_src->klass() == NULL ||
+      top_dst == NULL || top_dst->klass() == NULL) {
+    return false;
+  }
+  BasicType src_elem = top_src->klass()->as_array_klass()->element_type()->basic_type();
+  BasicType dst_elem = top_dst->klass()->as_array_klass()->element_type()->basic_type();
+  if (src_elem != T_BYTE || dst_elem != T_BYTE) {
+    return false;
+  }
+
+  Node* len = NULL;
+  Node* dst_rem = NULL;
+  {
+    PreserveReexecuteState preexecs(this);
+    jvms()->set_should_reexecute(true);
+
+    src = null_check(src, T_ARRAY);
+    dst = null_check(dst, T_ARRAY);
+    if (stopped()) return true;
+
+    RegionNode* slow_region = new (C) RegionNode(1);
+    generate_negative_guard(sp, slow_region, &sp);
+    len = _gvn.transform(new (C) SubINode(sl, sp));
+    generate_negative_guard(len, slow_region, &len);
+    generate_limit_guard(sp, len, load_array_length(src), slow_region);
+    generate_negative_guard(dp, slow_region, &dp);
+
+    // Guard dp <= dst.length (allowing dp == dst.length when len < 4 or first quad invalid),
+    // and pass remaining dst capacity to the stub instead of checking ((sl - sp) / 4) * 3
+    // upfront so noisy MIME inputs with dst.length < ((sl - sp) / 4) * 3 never trap.
+    Node* dst_len = load_array_length(dst);
+    generate_limit_guard(dp, intcon(0), dst_len, slow_region);
+    dst_rem = _gvn.transform(new (C) SubINode(dst_len, dp));
+
+    if (slow_region->req() > 1) {
+      record_for_igvn(slow_region);
+      PreserveJVMState pjvms(this);
+      set_control(_gvn.transform(slow_region));
+      set_i_o(i_o());
+      uncommon_trap(Deoptimization::Reason_intrinsic,
+                    Deoptimization::Action_maybe_recompile);
+    }
+    if (stopped()) return true;
+  }
+
+  Node* src_start = array_element_address(src, sp, T_BYTE);
+  Node* dst_start = array_element_address(dst, dp, T_BYTE);
+
+  Node* call;
+  if (CCallingConventionRequiresIntsAsLongs) {
+    call = make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::base64_decodeBlock_Type(),
+                             stubAddr, stubName, TypePtr::BOTTOM,
+                             src_start, len XTOP, dst_start, isURL XTOP, dst_rem XTOP);
+  } else {
+    call = make_runtime_call(RC_LEAF|RC_NO_FP, OptoRuntime::base64_decodeBlock_Type(),
+                             stubAddr, stubName, TypePtr::BOTTOM,
+                             src_start, len, dst_start, isURL, dst_rem);
+  }
+  Node* result = _gvn.transform(new (C) ProjNode(call, TypeFunc::Parms));
+
+  // If the stub returned < 0 (dst capacity would be exceeded or overlapping dst > src),
+  // uncommon-trap and re-execute decodeBlock in the interpreter.
+  Node* cmp_neg = _gvn.transform(new (C) CmpINode(result, intcon(0)));
+  Node* bol_neg = _gvn.transform(new (C) BoolNode(cmp_neg, BoolTest::lt));
+  IfNode* iff_neg = create_and_map_if(control(), bol_neg, PROB_MIN, COUNT_UNKNOWN);
+  Node* fast_path = _gvn.transform(new (C) IfFalseNode(iff_neg));
+  Node* slow_path = _gvn.transform(new (C) IfTrueNode(iff_neg));
+
+  {
+    PreserveReexecuteState preexecs(this);
+    jvms()->set_should_reexecute(true);
+    {
+      PreserveJVMState pjvms(this);
+      set_control(slow_path);
+      set_i_o(i_o());
+      uncommon_trap(Deoptimization::Reason_intrinsic,
+                    Deoptimization::Action_maybe_recompile);
+    }
+  }
+  set_control(fast_path);
   set_result(result);
   return true;
 }

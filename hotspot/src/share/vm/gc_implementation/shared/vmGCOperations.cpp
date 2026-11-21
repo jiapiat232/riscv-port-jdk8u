@@ -38,7 +38,9 @@
 #include "utilities/preserveException.hpp"
 #include "utilities/macros.hpp"
 #if INCLUDE_ALL_GCS
+#include "gc_implementation/g1/concurrentMarkThread.hpp"
 #include "gc_implementation/g1/g1CollectedHeap.inline.hpp"
+#include "runtime/mutexLocker.hpp"
 #endif // INCLUDE_ALL_GCS
 
 #ifndef USDT2
@@ -70,13 +72,33 @@ void VM_GC_Operation::notify_gc_end() {
 }
 
 void VM_GC_Operation::acquire_pending_list_lock() {
+#if INCLUDE_ALL_GCS
+  if (UseG1GC && Thread::current()->is_ConcurrentGC_thread()) {
+    CGC_PLL_lock->lock_without_safepoint_check();
+    SurrogateLockerThread* slt = ConcurrentMarkThread::slt();
+    if (slt != NULL) {
+      slt->manipulatePLL(SurrogateLockerThread::acquirePLL);
+    } else {
+      CGC_PLL_lock->unlock();
+      SurrogateLockerThread::report_missing_slt();
+    }
+    return;
+  }
+#endif
   // we may enter this with pending exception set
   InstanceRefKlass::acquire_pending_list_lock(&_pending_list_basic_lock);
 }
 
 
 void VM_GC_Operation::release_and_notify_pending_list_lock() {
-
+#if INCLUDE_ALL_GCS
+  if (UseG1GC && Thread::current()->is_ConcurrentGC_thread()) {
+    ConcurrentMarkThread::slt()->
+      manipulatePLL(SurrogateLockerThread::releaseAndNotifyPLL);
+    CGC_PLL_lock->unlock();
+    return;
+  }
+#endif
   InstanceRefKlass::release_and_notify_pending_list_lock(&_pending_list_basic_lock);
 }
 
@@ -99,7 +121,13 @@ bool VM_GC_Operation::skip_operation() const {
 }
 
 bool VM_GC_Operation::doit_prologue() {
+#if INCLUDE_ALL_GCS
+  assert(Thread::current()->is_Java_thread() ||
+         (UseG1GC && Thread::current()->is_ConcurrentGC_thread()),
+         "just checking");
+#else
   assert(Thread::current()->is_Java_thread(), "just checking");
+#endif
   assert(((_gc_cause != GCCause::_no_gc) &&
           (_gc_cause != GCCause::_no_cause_specified)), "Illegal GCCause");
 
@@ -133,7 +161,13 @@ bool VM_GC_Operation::doit_prologue() {
 
 
 void VM_GC_Operation::doit_epilogue() {
+#if INCLUDE_ALL_GCS
+  assert(Thread::current()->is_Java_thread() ||
+         (UseG1GC && Thread::current()->is_ConcurrentGC_thread()),
+         "just checking");
+#else
   assert(Thread::current()->is_Java_thread(), "just checking");
+#endif
   // Release the Heap_lock first.
   SharedHeap* sh = SharedHeap::heap();
   if (sh != NULL) sh->_thread_holds_heap_lock_for_gc = false;

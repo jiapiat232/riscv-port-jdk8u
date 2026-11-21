@@ -76,6 +76,11 @@ class G1ParScanThreadState : public StackObj {
   // this points into the array, as we use the first few entries for padding
   size_t* _surviving_young_words;
 
+  // Thread-local NUMA evacuation counters (flushed in destructor).
+  uint    _num_numa_nodes;
+  size_t* _numa_surv_requested;
+  size_t* _numa_surv_hit;
+
 #define PADDING_ELEM_NUM (DEFAULT_CACHE_LINE_SIZE / sizeof(size_t))
 
   void   add_to_alloc_buffer_waste(size_t waste) { _alloc_buffer_waste += waste; }
@@ -210,11 +215,11 @@ class G1ParScanThreadState : public StackObj {
   HeapWord* allocate_in_next_plab(InCSetState const state,
                                   InCSetState* dest,
                                   size_t word_sz,
-                                  AllocationContext_t const context);
+                                  uint const node_index);
 
   void report_promotion_event(InCSetState const dest_state,
                               oop const old, size_t word_sz, uint age,
-                              HeapWord * const obj_ptr, AllocationContext_t context) const;
+                              HeapWord * const obj_ptr, uint node_index) const;
 
   inline InCSetState next_state(InCSetState const state, markOop const m, uint& age);
  public:

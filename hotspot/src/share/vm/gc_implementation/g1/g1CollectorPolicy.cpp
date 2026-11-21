@@ -36,6 +36,7 @@
 #include "runtime/arguments.hpp"
 #include "runtime/java.hpp"
 #include "runtime/mutexLocker.hpp"
+#include "runtime/safepoint.hpp"
 #include "utilities/debug.hpp"
 
 // Different defaults for different number of GC threads
@@ -48,7 +49,7 @@ static double rs_length_diff_defaults[] = {
 };
 
 static double cost_per_card_ms_defaults[] = {
-  0.01, 0.005, 0.005, 0.003, 0.003, 0.002, 0.002, 0.0015
+  0.001, 0.0005, 0.0005, 0.0003, 0.0003, 0.0002, 0.0002, 0.00015
 };
 
 // all the same
@@ -57,25 +58,25 @@ static double young_cards_per_entry_ratio_defaults[] = {
 };
 
 static double cost_per_entry_ms_defaults[] = {
-  0.015, 0.01, 0.01, 0.008, 0.008, 0.0055, 0.0055, 0.005
+  0.0015, 0.001, 0.001, 0.0008, 0.0008, 0.00055, 0.00055, 0.0005
 };
 
 static double cost_per_byte_ms_defaults[] = {
-  0.00006, 0.00003, 0.00003, 0.000015, 0.000015, 0.00001, 0.00001, 0.000009
+  0.000002, 0.0000015, 0.0000012, 0.000001, 0.0000008, 0.0000007, 0.0000006, 0.0000005
 };
 
 // these should be pretty consistent
 static double constant_other_time_ms_defaults[] = {
-  5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
 };
 
 
 static double young_other_cost_per_region_ms_defaults[] = {
-  0.3, 0.2, 0.2, 0.15, 0.15, 0.12, 0.12, 0.1
+  0.06, 0.04, 0.04, 0.03, 0.03, 0.024, 0.024, 0.02
 };
 
 static double non_young_other_cost_per_region_ms_defaults[] = {
-  1.0, 0.7, 0.7, 0.5, 0.5, 0.42, 0.42, 0.30
+  0.2, 0.14, 0.14, 0.1, 0.1, 0.084, 0.084, 0.06
 };
 
 G1CollectorPolicy::G1CollectorPolicy() :
@@ -829,6 +830,7 @@ void G1CollectorPolicy::record_full_collection_end() {
   _survivor_surv_rate_group->reset();
   update_young_list_target_length();
   _collectionSetChooser->clear();
+  _g1->update_time_of_last_gc();
 }
 
 void G1CollectorPolicy::record_stop_world_start() {
@@ -887,6 +889,7 @@ void G1CollectorPolicy::record_concurrent_mark_remark_end() {
   _prev_collection_pause_end_ms += elapsed_time_ms;
 
   _mmu_tracker->add_pause(_mark_remark_start_sec, end_time_sec, true);
+  _g1->update_time_of_last_gc();
 }
 
 void G1CollectorPolicy::record_concurrent_mark_cleanup_start() {
@@ -1185,6 +1188,7 @@ void G1CollectorPolicy::record_collection_pause_end(double pause_time_ms, Evacua
                                phase_times()->sum_thread_work_items(G1GCPhaseTimes::UpdateRS), update_rs_time_goal_ms);
 
   _collectionSetChooser->verify();
+  _g1->update_time_of_last_gc();
 }
 
 #define EXT_SIZE_FORMAT "%.1f%s"
@@ -1327,7 +1331,9 @@ size_t G1CollectorPolicy::predict_bytes_to_copy(HeapRegion* hr) {
 double
 G1CollectorPolicy::predict_region_elapsed_time_ms(HeapRegion* hr,
                                                   bool for_young_gc) {
-  size_t rs_length = hr->rem_set()->occupied();
+  size_t rs_length = SafepointSynchronize::is_at_safepoint()
+                       ? hr->rem_set()->occupied_locked()
+                       : hr->rem_set()->occupied();
   size_t card_num;
 
   // Predicting the number of cards is based on which type of GC
@@ -1655,6 +1661,7 @@ G1CollectorPolicy::record_concurrent_mark_cleanup_end(int no_of_gc_threads) {
   _cur_mark_stop_world_time_ms += elapsed_time_ms;
   _prev_collection_pause_end_ms += elapsed_time_ms;
   _mmu_tracker->add_pause(_mark_cleanup_start_sec, end_sec, true);
+  _g1->update_time_of_last_gc();
 }
 
 // Add the heap region at the head of the non-incremental collection set
@@ -2026,6 +2033,8 @@ void G1CollectorPolicy::finalize_cset(double target_pause_time_ms, EvacuationInf
 
     uint expensive_region_num = 0;
     bool check_time_remaining = adaptive_young_list_length();
+    const size_t waste_bytes_limit =
+      (size_t) ((double) _g1->capacity() * (double) G1HeapWastePercent / 100.0);
 
     HeapRegion* hr = cset_chooser->peek();
     while (hr != NULL) {
@@ -2062,6 +2071,25 @@ void G1CollectorPolicy::finalize_cset(double target_pause_time_ms, EvacuationInf
                       reclaimable_bytes,
                       reclaimable_perc, threshold);
         break;
+      }
+
+      if (check_time_remaining &&
+          old_cset_region_length() >= min_old_cset_length &&
+          time_remaining_ms > 0.0) {
+        uint tail_idx = 0;
+        HeapRegion* tail_hr = cset_chooser->peek_mandatory_tail(waste_bytes_limit, &tail_idx);
+        if (tail_hr != NULL) {
+          double tail_time_ms = predict_region_elapsed_time_ms(tail_hr, gcs_are_young());
+          if (tail_time_ms <= time_remaining_ms) {
+            time_remaining_ms = MAX2(time_remaining_ms - tail_time_ms, 0.0);
+            predicted_pause_time_ms += tail_time_ms;
+            cset_chooser->remove_at_and_shift(tail_idx, tail_hr);
+            _g1->old_set_remove(tail_hr);
+            add_old_region_to_cset(tail_hr);
+            hr = cset_chooser->peek();
+            continue;
+          }
+        }
       }
 
       double predicted_time_ms = predict_region_elapsed_time_ms(hr, gcs_are_young());

@@ -24,6 +24,7 @@
 
 #include "precompiled.hpp"
 #include "gc_implementation/g1/g1CollectedHeap.inline.hpp"
+#include "gc_implementation/g1/g1NUMA.inline.hpp"
 #include "gc_implementation/g1/heapRegionRemSet.hpp"
 #include "gc_implementation/g1/heapRegionSet.inline.hpp"
 
@@ -191,6 +192,9 @@ void FreeRegionList::add_ordered(FreeRegionList* from_list) {
   }
 
   _count.increment(from_list->length(), from_list->total_capacity_bytes());
+  if (_node_info != NULL) {
+    _node_info->add(from_list->_node_info);
+  }
   from_list->clear();
 
   verify_optional();
@@ -238,6 +242,9 @@ void FreeRegionList::remove_starting_at(HeapRegion* first, uint num_regions) {
     curr->set_next(NULL);
     curr->set_prev(NULL);
     remove(curr);
+    if (_node_info != NULL) {
+      _node_info->decrease_length(curr->node_index());
+    }
 
     count++;
     curr = next;
@@ -252,6 +259,65 @@ void FreeRegionList::remove_starting_at(HeapRegion* first, uint num_regions) {
                      name(), length(), old_length, num_regions));
 
   verify_optional();
+}
+
+HeapRegion* FreeRegionList::remove_region_with_node_index(bool from_head,
+                                                          uint requested_node_index,
+                                                          uint* allocated_node_index) {
+  check_mt_safety();
+  verify_optional();
+
+  if (is_empty()) {
+    return NULL;
+  }
+
+  G1NUMA* numa = G1NUMA::numa();
+  if (_node_info == NULL ||
+      numa == NULL ||
+      !numa->is_valid_node_index(requested_node_index) ||
+      _node_info->length(requested_node_index) == 0) {
+    HeapRegion* hr = remove_region(from_head);
+    if (hr != NULL && allocated_node_index != NULL) {
+      *allocated_node_index = hr->node_index();
+    }
+    return hr;
+  }
+
+  assert(length() > 0 && _head != NULL && _tail != NULL,
+         hrs_ext_msg(this, "invariant"));
+
+  HeapRegion* cur = from_head ? _head : _tail;
+  while (cur != NULL && cur->node_index() != requested_node_index) {
+    cur = from_head ? cur->next() : cur->prev();
+  }
+  assert(cur != NULL,
+         err_msg("NodeInfo reported %u regions for node %u, but none found",
+                 _node_info->length(requested_node_index), requested_node_index));
+
+  if (cur == _head) {
+    cur = remove_from_head_impl();
+  } else if (cur == _tail) {
+    cur = remove_from_tail_impl();
+  } else {
+    HeapRegion* prev = cur->prev();
+    HeapRegion* next = cur->next();
+    prev->set_next(next);
+    next->set_prev(prev);
+    cur->set_prev(NULL);
+    cur->set_next(NULL);
+  }
+
+  if (_last == cur) {
+    _last = NULL;
+  }
+
+  remove(cur);
+  _node_info->decrease_length(cur->node_index());
+  if (allocated_node_index != NULL) {
+    *allocated_node_index = cur->node_index();
+  }
+  verify_optional();
+  return cur;
 }
 
 void FreeRegionList::verify() {
@@ -272,6 +338,9 @@ void FreeRegionList::clear() {
   _head = NULL;
   _tail = NULL;
   _last = NULL;
+  if (_node_info != NULL) {
+    _node_info->clear();
+  }
 }
 
 void FreeRegionList::print_on(outputStream* out, bool print_contents) {
@@ -300,6 +369,15 @@ void FreeRegionList::verify_list() {
   size_t capacity = 0;
   uint last_index = 0;
 
+  uint num_nodes = (_node_info != NULL && G1NUMA::numa() != NULL) ? G1NUMA::numa()->num_active_nodes() : 0;
+  uint* node_counts = NULL;
+  if (num_nodes > 0) {
+    node_counts = NEW_C_HEAP_ARRAY(uint, num_nodes, mtGC);
+    for (uint i = 0; i < num_nodes; i++) {
+      node_counts[i] = 0;
+    }
+  }
+
   guarantee(_head == NULL || _head->prev() == NULL, "_head should not have a prev");
   while (curr != NULL) {
     verify_region(curr);
@@ -314,6 +392,14 @@ void FreeRegionList::verify_list() {
     guarantee(curr->hrm_index() == 0 || curr->hrm_index() > last_index, "List should be sorted");
     last_index = curr->hrm_index();
 
+    if (node_counts != NULL) {
+      uint nidx = curr->node_index();
+      guarantee(nidx < num_nodes,
+                err_msg("%s region %u has invalid node_index %u (num_nodes: %u)",
+                        name(), curr->hrm_index(), nidx, num_nodes));
+      node_counts[nidx]++;
+    }
+
     capacity += curr->capacity();
 
     prev1 = prev0;
@@ -326,6 +412,15 @@ void FreeRegionList::verify_list() {
   guarantee(length() == count, err_msg("%s count mismatch. Expected %u, actual %u.", name(), length(), count));
   guarantee(total_capacity_bytes() == capacity, err_msg("%s capacity mismatch. Expected " SIZE_FORMAT ", actual " SIZE_FORMAT,
       name(), total_capacity_bytes(), capacity));
+
+  if (node_counts != NULL) {
+    for (uint i = 0; i < num_nodes; i++) {
+      guarantee(_node_info->length(i) == node_counts[i],
+                err_msg("%s node %u count mismatch. Expected %u, actual %u.",
+                        name(), i, _node_info->length(i), node_counts[i]));
+    }
+    FREE_C_HEAP_ARRAY(uint, node_counts, mtGC);
+  }
 }
 
 // Note on the check_mt_safety() methods below:
@@ -432,6 +527,11 @@ void FreeRegionList_test() {
   HeapRegion hr2(2, &oa, heap);
   HeapRegion hr3(3, &oa, heap);
   HeapRegion hr4(4, &oa, heap);
+  hr0.set_node_index(0);
+  hr1.set_node_index(0);
+  hr2.set_node_index(0);
+  hr3.set_node_index(0);
+  hr4.set_node_index(0);
   l.add_ordered(&hr1);
   l.add_ordered(&hr0);
   l.add_ordered(&hr3);

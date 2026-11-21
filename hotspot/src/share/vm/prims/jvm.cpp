@@ -409,6 +409,10 @@ JVM_ENTRY(jobject, JVM_InitProperties(JNIEnv *env, jobject properties))
 #endif
   PUTPROP(props, "sun.cds.enableSharedLookupCache", enableSharedLookupCache);
 
+#ifdef RISCV
+  PUTPROP(props, "sun.nio.avoidUnalignedAccesses", AvoidUnalignedAccesses ? "true" : "false");
+#endif
+
   return properties;
 JVM_END
 

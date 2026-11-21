@@ -1319,5 +1319,15 @@ int Runtime1::move_klass_patching(JavaThread* thread) {
 }
 
 const char *Runtime1::pd_name_for_address(address entry) {
+#define FUNCTION_CASE(a, f) \
+  if ((intptr_t)a == CAST_FROM_FN_PTR(intptr_t, f)) return #f
+
+  FUNCTION_CASE(entry, StubRoutines::riscv::dsin());
+  FUNCTION_CASE(entry, StubRoutines::riscv::dcos());
+  FUNCTION_CASE(entry, StubRoutines::riscv::dlog());
+  FUNCTION_CASE(entry, StubRoutines::riscv::dexp());
+  FUNCTION_CASE(entry, StubRoutines::riscv::dpow());
+
+#undef FUNCTION_CASE
   return "<unknown function>";
 }

@@ -50,8 +50,20 @@ class MacroAssembler: public Assembler {
   }
 
   void align(int modulus, int extra_offset = 0) {
+    assert(modulus > 0, "modulus must be positive");
+    if (!UseRVC) {
+      assert(((offset() + extra_offset) % instruction_size) == 0 &&
+             (modulus == 1 || (modulus % instruction_size) == 0),
+             "4-byte alignment required when !UseRVC");
+    }
+    NoCompressibleRegion ncr(this);
     while ((offset() + extra_offset) % modulus != 0) {
-      nop();
+      if (UseRVC && (((offset() + extra_offset) % instruction_size == compressed_instruction_size) ||
+                     (modulus % instruction_size == compressed_instruction_size))) {
+        c_nop();
+      } else {
+        Assembler::addi(zr, zr, 0);
+      }
     }
   }
 
@@ -122,6 +134,12 @@ class MacroAssembler: public Assembler {
   void fsd(FloatRegister src, Address adr, Register tmp = t0);
   void flw(FloatRegister dst, Address adr, Register tmp = t0);
   void fsw(FloatRegister src, Address adr, Register tmp = t0);
+
+  using Assembler::prefetch_i;
+  using Assembler::prefetch_r;
+  using Assembler::prefetch_w;
+  void prefetch_r(Address adr, Register tmp = t0);
+  void prefetch_w(Address adr, Register tmp = t0);
 
   // -------------------------------------------------------------
   // Stack and Frame Management
@@ -322,6 +340,7 @@ class MacroAssembler: public Assembler {
   }
 
   void ld_constant(Register dest, const Address &const_addr) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(dest, InternalAddress(const_addr.target()), offset);
     Assembler::ld(dest, dest, offset);

@@ -71,6 +71,7 @@ class Linux {
 
   static GrowableArray<int>* _cpu_to_node;
   static GrowableArray<int>* _nindex_to_node;
+  static bool _numa_initialized;
 
  protected:
 
@@ -266,6 +267,8 @@ private:
   typedef void (*numa_set_bind_policy_func_t)(int policy);
   typedef int (*numa_bitmask_isbitset_func_t)(struct bitmask *bmp, unsigned int n);
   typedef int (*numa_distance_func_t)(int node1, int node2);
+  typedef int (*numa_move_pages_func_t)(int pid, unsigned long count, void **pages,
+                                        const int *nodes, int *status, int flags);
 
   static sched_getcpu_func_t _sched_getcpu;
   static numa_node_to_cpus_func_t _numa_node_to_cpus;
@@ -278,6 +281,7 @@ private:
   static numa_set_bind_policy_func_t _numa_set_bind_policy;
   static numa_bitmask_isbitset_func_t _numa_bitmask_isbitset;
   static numa_distance_func_t _numa_distance;
+  static numa_move_pages_func_t _numa_move_pages;
   static unsigned long* _numa_all_nodes;
   static struct bitmask* _numa_all_nodes_ptr;
   static struct bitmask* _numa_nodes_ptr;
@@ -293,11 +297,15 @@ private:
   static void set_numa_set_bind_policy(numa_set_bind_policy_func_t func) { _numa_set_bind_policy = func; }
   static void set_numa_bitmask_isbitset(numa_bitmask_isbitset_func_t func) { _numa_bitmask_isbitset = func; }
   static void set_numa_distance(numa_distance_func_t func) { _numa_distance = func; }
+  static void set_numa_move_pages(numa_move_pages_func_t func) { _numa_move_pages = func; }
+  static void set_numa_initialized(bool v) { _numa_initialized = v; }
   static void set_numa_all_nodes(unsigned long* ptr) { _numa_all_nodes = ptr; }
   static void set_numa_all_nodes_ptr(struct bitmask **ptr) { _numa_all_nodes_ptr = (ptr == NULL ? NULL : *ptr); }
   static void set_numa_nodes_ptr(struct bitmask **ptr) { _numa_nodes_ptr = (ptr == NULL ? NULL : *ptr); }
   static int sched_getcpu_syscall(void);
 public:
+  static bool is_numa_initialized() { return _numa_initialized; }
+  static bool has_numa_move_pages() { return _numa_move_pages != NULL; }
   static int sched_getcpu()  { return _sched_getcpu != NULL ? _sched_getcpu() : -1; }
   static int numa_node_to_cpus(int node, unsigned long *buffer, int bufferlen) {
     return _numa_node_to_cpus != NULL ? _numa_node_to_cpus(node, buffer, bufferlen) : -1;
@@ -308,9 +316,12 @@ public:
   }
   static int numa_available() { return _numa_available != NULL ? _numa_available() : -1; }
   static int numa_tonode_memory(void *start, size_t size, int node) {
-    return _numa_tonode_memory != NULL ? _numa_tonode_memory(start, size, node) : -1;
+    return (is_numa_initialized() && _numa_tonode_memory != NULL) ? _numa_tonode_memory(start, size, node) : -1;
   }
   static void numa_interleave_memory(void *start, size_t size) {
+    if (!is_numa_initialized()) {
+      return;
+    }
     // Use v2 api if available
     if (_numa_interleave_memory_v2 != NULL && _numa_all_nodes_ptr != NULL) {
       _numa_interleave_memory_v2(start, size, _numa_all_nodes_ptr);
@@ -319,12 +330,18 @@ public:
     }
   }
   static void numa_set_bind_policy(int policy) {
-    if (_numa_set_bind_policy != NULL) {
+    if (is_numa_initialized() && _numa_set_bind_policy != NULL) {
       _numa_set_bind_policy(policy);
     }
   }
   static int numa_distance(int node1, int node2) {
     return _numa_distance != NULL ? _numa_distance(node1, node2) : -1;
+  }
+  static int numa_move_pages(int pid, unsigned long count, void **pages,
+                             const int *nodes, int *status, int flags) {
+    return (is_numa_initialized() && _numa_move_pages != NULL)
+             ? _numa_move_pages(pid, count, pages, nodes, status, flags)
+             : -1;
   }
   static int get_node_by_cpu(int cpu_id);
   static int get_existing_num_nodes();

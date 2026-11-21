@@ -190,12 +190,64 @@ class FreeRegionList : public HeapRegionSetBase {
   friend class FreeRegionListIterator;
 
 private:
+  class NodeInfo : public CHeapObj<mtGC> {
+    uint  _num_nodes;
+    uint* _length_of_node;
+
+   public:
+    NodeInfo(uint num_nodes) : _num_nodes(num_nodes) {
+      assert(_num_nodes > 0, "must have at least one node");
+      _length_of_node = NEW_C_HEAP_ARRAY(uint, _num_nodes, mtGC);
+      clear();
+    }
+
+    ~NodeInfo() {
+      FREE_C_HEAP_ARRAY(uint, _length_of_node, mtGC);
+    }
+
+    void clear() {
+      for (uint i = 0; i < _num_nodes; i++) {
+        _length_of_node[i] = 0;
+      }
+    }
+
+    void increase_length(uint node_index) {
+      if (node_index < _num_nodes) {
+        _length_of_node[node_index]++;
+      }
+    }
+
+    void decrease_length(uint node_index) {
+      if (node_index < _num_nodes) {
+        assert(_length_of_node[node_index] > 0,
+               err_msg("NodeInfo length underflow for node %u", node_index));
+        _length_of_node[node_index]--;
+      }
+    }
+
+    uint length(uint node_index) const {
+      return (node_index < _num_nodes) ? _length_of_node[node_index] : 0;
+    }
+
+    void add(NodeInfo* info) {
+      if (info == NULL) {
+        return;
+      }
+      assert(_num_nodes == info->_num_nodes, "Node count mismatch");
+      for (uint i = 0; i < _num_nodes; i++) {
+        _length_of_node[i] += info->_length_of_node[i];
+      }
+    }
+  };
+
   HeapRegion* _head;
   HeapRegion* _tail;
 
   // _last is used to keep track of where we added an element the last
   // time. It helps to improve performance when adding several ordered items in a row.
   HeapRegion* _last;
+
+  NodeInfo* _node_info;
 
   static uint _unrealistically_long_length;
 
@@ -210,8 +262,26 @@ protected:
 
 public:
   FreeRegionList(const char* name, HRSMtSafeChecker* mt_safety_checker = NULL):
-    HeapRegionSetBase(name, false /* humongous */, true /* empty */, mt_safety_checker) {
+    HeapRegionSetBase(name, false /* humongous */, true /* empty */, mt_safety_checker),
+    _node_info(NULL) {
+    G1NUMA* numa = G1NUMA::numa();
+    if (numa != NULL && numa->is_enabled()) {
+      _node_info = new NodeInfo(numa->num_active_nodes());
+    }
     clear();
+  }
+
+  ~FreeRegionList() {
+    delete _node_info;
+  }
+
+  uint length() const { return HeapRegionSetBase::length(); }
+
+  uint length(uint node_index) const {
+    if (_node_info != NULL) {
+      return _node_info->length(node_index);
+    }
+    return (node_index == 0) ? length() : 0;
   }
 
   void verify_list();
@@ -231,6 +301,12 @@ public:
 
   // Removes from head or tail based on the given argument.
   HeapRegion* remove_region(bool from_head);
+
+  // Removes a region matching requested_node_index if available, else falls back
+  // to remove_region(from_head).
+  HeapRegion* remove_region_with_node_index(bool from_head,
+                                            uint requested_node_index,
+                                            uint* allocated_node_index = NULL);
 
   // Merge two ordered lists. The result is also ordered. The order is
   // determined by hrm_index.

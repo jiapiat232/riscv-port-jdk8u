@@ -140,7 +140,9 @@ void LIR_Assembler::fxch(int i) { Unimplemented(); }
 void LIR_Assembler::fld(int i) { Unimplemented(); }
 void LIR_Assembler::ffree(int i) { Unimplemented(); }
 
-void LIR_Assembler::breakpoint() { Unimplemented(); }
+void LIR_Assembler::breakpoint() {
+  __ ebreak();
+}
 
 void LIR_Assembler::push(LIR_Opr opr) { Unimplemented(); }
 
@@ -342,6 +344,8 @@ int LIR_Assembler::check_icache() {
   if (!method()->is_accessor() || __ offset() - start_offset > 4 * 4) {
     // force alignment after the cache check.
     __ align(CodeEntryAlignment);
+  } else {
+    __ align(NativeInstruction::instruction_size);
   }
 
   __ bind(dont);
@@ -506,7 +510,74 @@ int LIR_Assembler::emit_deopt_handler() {
 }
 
 void LIR_Assembler::emit_string_compare(LIR_Opr arg0, LIR_Opr arg1, LIR_Opr dst, CodeEmitInfo* info) {
-  __ call_Unimplemented();
+  Register s1 = arg0->as_register();
+  Register s2 = arg1->as_register();
+  Register result = dst->as_register();
+
+  if (info != NULL) {
+    add_debug_info_for_null_check_here(info);
+    __ null_check(s1);
+    if (s2 != s1) {
+      add_debug_info_for_null_check_here(info);
+      __ null_check(s2);
+    }
+  }
+
+  // Leaf string_compare uses x11..x16 (+ t0, t1); save any not equal to dst.
+  RegSet saved = RegSet::range(x11, x16) - RegSet::of(result);
+  __ push_reg(saved, sp);
+
+  if (s1 == x12 && s2 == x11) {
+    __ mv(t0, x12);
+    __ mv(x12, x11);
+    __ mv(x11, t0);
+  } else if (s2 == x11) {
+    __ mv(x12, s2);
+    if (s1 != x11) {
+      __ mv(x11, s1);
+    }
+  } else {
+    if (s1 != x11) {
+      __ mv(x11, s1);
+    }
+    if (s2 != x12) {
+      __ mv(x12, s2);
+    }
+  }
+
+  if (java_lang_String::has_offset_field()) {
+    __ lwu(x13, Address(x11, java_lang_String::count_offset_in_bytes()));
+    __ lwu(x14, Address(x12, java_lang_String::count_offset_in_bytes()));
+
+    __ lwu(x15, Address(x11, java_lang_String::offset_offset_in_bytes()));
+    __ load_heap_oop(x11, Address(x11, java_lang_String::value_offset_in_bytes()));
+    __ shadd(x11, x15, x11, t0, exact_log2(sizeof(jchar)));
+    __ addi(x11, x11, arrayOopDesc::base_offset_in_bytes(T_CHAR));
+
+    __ lwu(x15, Address(x12, java_lang_String::offset_offset_in_bytes()));
+    __ load_heap_oop(x12, Address(x12, java_lang_String::value_offset_in_bytes()));
+    __ shadd(x12, x15, x12, t0, exact_log2(sizeof(jchar)));
+    __ addi(x12, x12, arrayOopDesc::base_offset_in_bytes(T_CHAR));
+  } else {
+    __ load_heap_oop(x11, Address(x11, java_lang_String::value_offset_in_bytes()));
+    __ load_heap_oop(x12, Address(x12, java_lang_String::value_offset_in_bytes()));
+    __ lwu(x13, Address(x11, arrayOopDesc::length_offset_in_bytes()));
+    __ lwu(x14, Address(x12, arrayOopDesc::length_offset_in_bytes()));
+    __ addi(x11, x11, arrayOopDesc::base_offset_in_bytes(T_CHAR));
+    __ addi(x12, x12, arrayOopDesc::base_offset_in_bytes(T_CHAR));
+  }
+
+  if (UseRVV) {
+    __ string_compare_v(x11, x12, x13, x14, x15, t0, t1, MacroAssembler::UU);
+  } else {
+    __ string_compare(x11, x12, x13, x14, x15, x16);
+  }
+
+  if (result != x15) {
+    __ mv(result, x15);
+  }
+
+  __ pop_reg(saved, sp);
 }
 
 void LIR_Assembler::add_debug_info_for_branch(address adr, CodeEmitInfo* info) {
@@ -1062,8 +1133,21 @@ void LIR_Assembler::mem2reg(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
   }
 }
 
-void LIR_Assembler::prefetchr(LIR_Opr src) { Unimplemented(); }
-void LIR_Assembler::prefetchw(LIR_Opr src) { Unimplemented(); }
+void LIR_Assembler::prefetchr(LIR_Opr src) {
+  if (UseZicbop) {
+    LIR_Address* addr = src->as_address_ptr();
+    Address from_addr = as_Address(addr);
+    __ prefetch_r(from_addr);
+  }
+}
+
+void LIR_Assembler::prefetchw(LIR_Opr src) {
+  if (UseZicbop) {
+    LIR_Address* addr = src->as_address_ptr();
+    Address from_addr = as_Address(addr);
+    __ prefetch_w(from_addr);
+  }
+}
 
 int LIR_Assembler::array_element_size(BasicType type) const {
   int elem_size = type2aelembytes(type);

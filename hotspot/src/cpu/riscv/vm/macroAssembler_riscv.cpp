@@ -67,6 +67,7 @@
 // - li(dst, val) emits variable-length (1..6 instructions) optimized immediate
 //   loading for non-patchable constants.
 void MacroAssembler::movptr_with_offset(Register Rd, address addr, int32_t &offset) {
+  NoCompressibleRegion ncr(this);
   int64_t imm64 = (int64_t)addr;
   #ifndef PRODUCT
   {
@@ -95,6 +96,7 @@ void MacroAssembler::movptr_with_offset(Register Rd, address addr, int32_t &offs
 }
 
 void MacroAssembler::movptr(Register dst, intptr_t val) {
+  NoCompressibleRegion ncr(this);
   int32_t offset = 0;
   movptr_with_offset(dst, (address)val, offset);
   addi(dst, dst, offset);
@@ -138,6 +140,7 @@ void MacroAssembler::li(Register Rd, int64_t imm) {
 
 void MacroAssembler::mv(Register Rd, Address dest) {
   assert(dest.getMode() == Address::literal, "address mode should be literal");
+  NoCompressibleRegion ncr(this);
   InstructionMark im(this);
   code_section()->relocate(pc(), dest.rspec());
   movptr(Rd, (intptr_t)dest.target());
@@ -148,6 +151,7 @@ void MacroAssembler::mv(Register Rd, Address dest) {
 // -------------------------------------------------------------
 void MacroAssembler::ld(Register dst, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(dst, adr, offset);
     Assembler::ld(dst, dst, offset);
@@ -165,6 +169,7 @@ void MacroAssembler::ld(Register dst, Address adr, Register tmp) {
 void MacroAssembler::sd(Register src, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
     assert_different_registers(src, tmp);
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::sd(src, tmp, offset);
@@ -181,6 +186,7 @@ void MacroAssembler::sd(Register src, Address adr, Register tmp) {
 
 void MacroAssembler::lw(Register dst, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(dst, adr, offset);
     Assembler::lw(dst, dst, offset);
@@ -198,6 +204,7 @@ void MacroAssembler::lw(Register dst, Address adr, Register tmp) {
 void MacroAssembler::sw(Register src, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
     assert_different_registers(src, tmp);
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::sw(src, tmp, offset);
@@ -214,6 +221,7 @@ void MacroAssembler::sw(Register src, Address adr, Register tmp) {
 
 void MacroAssembler::lh(Register dst, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(dst, adr, offset);
     Assembler::lh(dst, dst, offset);
@@ -231,6 +239,7 @@ void MacroAssembler::lh(Register dst, Address adr, Register tmp) {
 void MacroAssembler::sh(Register src, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
     assert_different_registers(src, tmp);
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::sh(src, tmp, offset);
@@ -247,6 +256,7 @@ void MacroAssembler::sh(Register src, Address adr, Register tmp) {
 
 void MacroAssembler::lb(Register dst, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(dst, adr, offset);
     Assembler::lb(dst, dst, offset);
@@ -264,6 +274,7 @@ void MacroAssembler::lb(Register dst, Address adr, Register tmp) {
 void MacroAssembler::sb(Register src, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
     assert_different_registers(src, tmp);
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::sb(src, tmp, offset);
@@ -280,6 +291,7 @@ void MacroAssembler::sb(Register src, Address adr, Register tmp) {
 
 void MacroAssembler::lbu(Register rd, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(rd, adr, offset);
     Assembler::lbu(rd, rd, offset);
@@ -296,6 +308,7 @@ void MacroAssembler::lbu(Register rd, Address adr, Register tmp) {
 
 void MacroAssembler::lhu(Register rd, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(rd, adr, offset);
     Assembler::lhu(rd, rd, offset);
@@ -312,6 +325,7 @@ void MacroAssembler::lhu(Register rd, Address adr, Register tmp) {
 
 void MacroAssembler::lwu(Register rd, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(rd, adr, offset);
     Assembler::lwu(rd, rd, offset);
@@ -328,6 +342,7 @@ void MacroAssembler::lwu(Register rd, Address adr, Register tmp) {
 
 void MacroAssembler::fld(FloatRegister dst, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::fld(dst, tmp, offset);
@@ -343,6 +358,7 @@ void MacroAssembler::fld(FloatRegister dst, Address adr, Register tmp) {
 
 void MacroAssembler::fsd(FloatRegister src, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::fsd(src, tmp, offset);
@@ -358,6 +374,7 @@ void MacroAssembler::fsd(FloatRegister src, Address adr, Register tmp) {
 
 void MacroAssembler::flw(FloatRegister dst, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::flw(dst, tmp, offset);
@@ -373,6 +390,7 @@ void MacroAssembler::flw(FloatRegister dst, Address adr, Register tmp) {
 
 void MacroAssembler::fsw(FloatRegister src, Address adr, Register tmp) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     int32_t offset = 0;
     la_patchable(tmp, adr, offset);
     Assembler::fsw(src, tmp, offset);
@@ -383,6 +401,60 @@ void MacroAssembler::fsw(FloatRegister src, Address adr, Register tmp) {
     li(tmp, adr.offset());
     add(tmp, adr.base(), tmp);
     Assembler::fsw(src, tmp, 0);
+  }
+}
+
+void MacroAssembler::prefetch_r(Address adr, Register tmp) {
+  if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
+    int32_t offset = 0;
+    la_patchable(tmp, adr, offset);
+    if ((offset & 0x1f) == 0 && is_simm12(offset)) {
+      Assembler::prefetch_r(tmp, offset);
+    } else {
+      addi(tmp, tmp, offset);
+      Assembler::prefetch_r(tmp, 0);
+    }
+  } else {
+    int32_t off = adr.offset();
+    if (is_simm12(off) && (off & 0x1f) == 0) {
+      Assembler::prefetch_r(adr.base(), off);
+    } else if (is_simm12(off)) {
+      addi(tmp, adr.base(), off);
+      Assembler::prefetch_r(tmp, 0);
+    } else {
+      assert_different_registers(adr.base(), tmp);
+      li(tmp, off);
+      add(tmp, adr.base(), tmp);
+      Assembler::prefetch_r(tmp, 0);
+    }
+  }
+}
+
+void MacroAssembler::prefetch_w(Address adr, Register tmp) {
+  if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
+    int32_t offset = 0;
+    la_patchable(tmp, adr, offset);
+    if ((offset & 0x1f) == 0 && is_simm12(offset)) {
+      Assembler::prefetch_w(tmp, offset);
+    } else {
+      addi(tmp, tmp, offset);
+      Assembler::prefetch_w(tmp, 0);
+    }
+  } else {
+    int32_t off = adr.offset();
+    if (is_simm12(off) && (off & 0x1f) == 0) {
+      Assembler::prefetch_w(adr.base(), off);
+    } else if (is_simm12(off)) {
+      addi(tmp, adr.base(), off);
+      Assembler::prefetch_w(tmp, 0);
+    } else {
+      assert_different_registers(adr.base(), tmp);
+      li(tmp, off);
+      add(tmp, adr.base(), tmp);
+      Assembler::prefetch_w(tmp, 0);
+    }
   }
 }
 
@@ -612,6 +684,7 @@ void MacroAssembler::jmp(address entry) {
 void MacroAssembler::la_patchable(Register reg1, const Address &dest, int32_t &offset) {
   relocInfo::relocType rtype = dest.rspec().reloc()->type();
   assert(dest.getMode() == Address::literal, "la_patchable must be applied to a literal address");
+  NoCompressibleRegion ncr(this);
   InstructionMark im(this);
   code_section()->relocate(pc(), dest.rspec());
   if ((rtype == relocInfo::internal_word_type ||
@@ -627,6 +700,7 @@ void MacroAssembler::la_patchable(Register reg1, const Address &dest, int32_t &o
 
 void MacroAssembler::far_jump(const Address& entry, CodeBuffer* cbuf, Register tmp) {
   assert(ReservedCodeCacheSize < 4*G, "branch out of range");
+  NoCompressibleRegion ncr(this);
   if (entry.getMode() == Address::literal) {
     assert(CodeCache::find_blob(entry.target()) != NULL || !far_branches() || entry.target() != NULL,
            "destination of far jump must be valid");
@@ -652,6 +726,7 @@ void MacroAssembler::far_jump(const Address& entry, CodeBuffer* cbuf, Register t
 
 void MacroAssembler::far_call(const Address& entry, CodeBuffer* cbuf, Register tmp) {
   assert(ReservedCodeCacheSize < 4*G, "branch out of range");
+  NoCompressibleRegion ncr(this);
   if (entry.getMode() == Address::literal) {
     int32_t offset = 0;
     if (far_branches() || !CodeCache::contains(entry.target()) || !reachable_from_branch_at(pc(), entry.target())) {
@@ -695,6 +770,7 @@ address MacroAssembler::trampoline_call(Address entry, CodeBuffer* cbuf) {
          entry.rspec().type() == relocInfo::opt_virtual_call_type ||
          entry.rspec().type() == relocInfo::static_call_type ||
          entry.rspec().type() == relocInfo::virtual_call_type, "wrong reloc type");
+  NoCompressibleRegion ncr(this);
 
   if (cbuf == NULL) {
     cbuf = code();
@@ -751,6 +827,7 @@ address MacroAssembler::ic_call(address entry, jint method_index) {
 
 // Emit a trampoline stub for a call to dest at insts_call_instruction_offset.
 address MacroAssembler::emit_trampoline_stub(int insts_call_instruction_offset, address dest) {
+  NoCompressibleRegion ncr(this);
   // Start the stub: reserve space for alignment nop (4B) + trampoline stub (20B) = 24B
   address stub = start_a_stub(NativeInstruction::instruction_size +
                               NativeCallTrampolineStub::instruction_size);
@@ -791,6 +868,7 @@ address MacroAssembler::emit_trampoline_stub(int insts_call_instruction_offset, 
 }
 
 void MacroAssembler::emit_static_call_stub() {
+  NoCompressibleRegion ncr(this);
   // CompiledStaticCall::set_to_interpreted knows the exact layout of this stub:
   //   0: fence.i                           (4 bytes)
   //   4: movptr(xmethod, 0)                (24 bytes, 6 instructions)
@@ -811,6 +889,7 @@ int MacroAssembler::static_call_stub_size() {
 }
 
 void MacroAssembler::ld(Register Rd, Label& L) {
+  NoCompressibleRegion ncr(this);
   if (L.is_bound()) {
     int64_t distance = target(L) - pc();
     assert(is_offset_in_range(distance, 32), "distance out of 32-bit pc-relative range");
@@ -826,6 +905,7 @@ void MacroAssembler::ld(Register Rd, Label& L) {
 
 void MacroAssembler::la(Register Rd, const Address& adr) {
   if (adr.getMode() == Address::literal) {
+    NoCompressibleRegion ncr(this);
     InstructionMark im(this);
     code_section()->relocate(pc(), adr.rspec());
     movptr(Rd, (intptr_t)adr.target());
@@ -854,6 +934,7 @@ void MacroAssembler::la(Register Rd, const address addr) {
 }
 
 void MacroAssembler::la(Register Rd, Label& L) {
+  NoCompressibleRegion ncr(this);
   if (L.is_bound()) {
     int64_t distance = target(L) - pc();
     auipc(Rd, (int32_t)distance + 0x800);
@@ -871,103 +952,145 @@ void MacroAssembler::la(Register Rd, Label& L) {
 // -------------------------------------------------------------
 void MacroAssembler::beq(Register rs1, Register rs2, Label& L, bool is_far) {
   if (is_far) {
+    NoCompressibleRegion ncr(this);
     Label done;
     Assembler::bne(rs1, rs2, 8);
     j(L);
     bind(done);
     return;
   }
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::beq(rs1, rs2, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::beq(rs1, rs2, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::beq(rs1, rs2, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::beq(rs1, rs2, 0);
+    }
   }
 }
 
 void MacroAssembler::bne(Register rs1, Register rs2, Label& L, bool is_far) {
   if (is_far) {
+    NoCompressibleRegion ncr(this);
     Label done;
     Assembler::beq(rs1, rs2, 8);
     j(L);
     bind(done);
     return;
   }
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::bne(rs1, rs2, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::bne(rs1, rs2, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::bne(rs1, rs2, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::bne(rs1, rs2, 0);
+    }
   }
 }
 
 void MacroAssembler::blt(Register rs1, Register rs2, Label& L, bool is_far) {
   if (is_far) {
+    NoCompressibleRegion ncr(this);
     Label done;
     Assembler::bge(rs1, rs2, 8);
     j(L);
     bind(done);
     return;
   }
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::blt(rs1, rs2, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::blt(rs1, rs2, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::blt(rs1, rs2, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::blt(rs1, rs2, 0);
+    }
   }
 }
 
 void MacroAssembler::bge(Register rs1, Register rs2, Label& L, bool is_far) {
   if (is_far) {
+    NoCompressibleRegion ncr(this);
     Label done;
     Assembler::blt(rs1, rs2, 8);
     j(L);
     bind(done);
     return;
   }
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::bge(rs1, rs2, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::bge(rs1, rs2, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::bge(rs1, rs2, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::bge(rs1, rs2, 0);
+    }
   }
 }
 
 void MacroAssembler::bltu(Register rs1, Register rs2, Label& L, bool is_far) {
   if (is_far) {
+    NoCompressibleRegion ncr(this);
     Label done;
     Assembler::bgeu(rs1, rs2, 8);
     j(L);
     bind(done);
     return;
   }
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::bltu(rs1, rs2, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::bltu(rs1, rs2, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::bltu(rs1, rs2, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::bltu(rs1, rs2, 0);
+    }
   }
 }
 
 void MacroAssembler::bgeu(Register rs1, Register rs2, Label& L, bool is_far) {
   if (is_far) {
+    NoCompressibleRegion ncr(this);
     Label done;
     Assembler::bltu(rs1, rs2, 8);
     j(L);
     bind(done);
     return;
   }
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::bgeu(rs1, rs2, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::bgeu(rs1, rs2, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::bgeu(rs1, rs2, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::bgeu(rs1, rs2, 0);
+    }
   }
 }
 
@@ -1030,22 +1153,34 @@ void MacroAssembler::bgeu(Register rs1, Register rs2, Label& L, bool is_far) {
 #undef INSN
 
 void MacroAssembler::j(Label& L) {
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::jal(zr, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::jal(zr, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::jal(zr, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::jal(zr, 0);
+    }
   }
 }
 
 void MacroAssembler::jal(Register rd, Label& L) {
-  if (L.is_bound()) {
+  if (L.is_bound() && L.loc_sect() == sect()) {
     int32_t offset = target(L) - pc();
     Assembler::jal(rd, offset);
   } else {
-    L.add_patch_at(code(), locator());
-    Assembler::jal(rd, 0);
+    NoCompressibleRegion ncr(this);
+    if (L.is_bound()) {
+      int32_t offset = target(L) - pc();
+      Assembler::jal(rd, offset);
+    } else {
+      L.add_patch_at(code(), locator());
+      Assembler::jal(rd, 0);
+    }
   }
 }
 
@@ -1261,6 +1396,7 @@ address MacroAssembler::read_polling_page(Register r, relocInfo::relocType rtype
 }
 
 address MacroAssembler::read_polling_page(Register r, int32_t offset, relocInfo::relocType rtype) {
+  NoCompressibleRegion ncr(this);
   InstructionMark im(this);
   code_section()->relocate(inst_mark(), rtype);
   lwu(zr, Address(r, offset));
@@ -2772,6 +2908,7 @@ void MacroAssembler::eden_allocate(Register obj,
     // Get the current end of the heap
     ExternalAddress address_end((address) Universe::heap()->end_addr());
     {
+      NoCompressibleRegion ncr(this);
       int32_t offset = 0;
       la_patchable(t1, address_end, offset);
       Assembler::ld(t1, t1, offset);
@@ -2780,6 +2917,7 @@ void MacroAssembler::eden_allocate(Register obj,
     // Get the current top of the heap
     ExternalAddress address_top((address) Universe::heap()->top_addr());
     {
+      NoCompressibleRegion ncr(this);
       int32_t offset = 0;
       la_patchable(t0, address_top, offset);
       addi(t0, t0, offset);
@@ -2850,16 +2988,19 @@ void MacroAssembler::zero_memory(Register addr, Register len, Register tmp) {
   sub(len, len, t0);          // cnt -= unroll
   // tmp always points to the end of the region we're about to zero
   shadd(tmp, t0, addr, t1, LogBytesPerWord);
-  la(t1, entry);
-  slli(t0, t0, 2);
-  sub(t1, t1, t0);
-  jr(t1);
-  bind(loop);
-  subi(len, len, unroll);
-  for (int i = -unroll; i < 0; i++) {
-    Assembler::sd(zr, tmp, i * wordSize);
+  {
+    NoCompressibleRegion ncr(this);
+    la(t1, entry);
+    slli(t0, t0, 2);
+    sub(t1, t1, t0);
+    jr(t1);
+    bind(loop);
+    subi(len, len, unroll);
+    for (int i = -unroll; i < 0; i++) {
+      Assembler::sd(zr, tmp, i * wordSize);
+    }
+    bind(entry);
   }
-  bind(entry);
   addi(tmp, tmp, unroll * wordSize);
   bnez(len, loop);
 }
@@ -2875,6 +3016,50 @@ void MacroAssembler::zero_words(Register base, uint64_t cnt) {
     for (int i = 0; i < (int)cnt; i++) {
       sd(zr, Address(base, i * wordSize));
     }
+  } else if (UseZicboz && cnt >= (uint64_t)(2 * (CacheLineSize / wordSize))) {
+    // clearArray_imm_reg only kills base and cr; never touch x29 here.
+    Label aligned, align_loop, cbo_loop, tail_loop, done;
+    int block_bytes = (int)CacheLineSize;
+    int block_words = block_bytes / wordSize;
+
+    li(t1, (int64_t)cnt);
+    andi(t0, base, block_bytes - 1);
+    beqz(t0, aligned);
+
+    neg(t0, t0);
+    andi(t0, t0, block_bytes - 1);
+    srli(t0, t0, LogBytesPerWord);
+
+    sub(t1, t1, t0);
+    bind(align_loop);
+    sd(zr, Address(base, 0));
+    addi(base, base, wordSize);
+    addi(t0, t0, -1);
+    bnez(t0, align_loop);
+
+    bind(aligned);
+    li(t0, block_words);
+    sub(t1, t1, t0);
+    bind(cbo_loop);
+    cbo_zero(base);
+    if (block_bytes <= 1024) {
+      addi(base, base, block_bytes);
+    } else {
+      addi(base, base, block_bytes / 2);
+      addi(base, base, block_bytes / 2);
+    }
+    sub(t1, t1, t0);
+    bgez(t1, cbo_loop);
+    add(t1, t1, t0);
+
+    beqz(t1, done);
+    bind(tail_loop);
+    sd(zr, Address(base, 0));
+    addi(base, base, wordSize);
+    addi(t1, t1, -1);
+    bnez(t1, tail_loop);
+
+    bind(done);
   } else {
     const int unroll = 8; // Number of sd(zr, adr) instructions we'll unroll
     int remainder = cnt % unroll;
@@ -2913,17 +3098,20 @@ void MacroAssembler::fill_words(Register base, Register cnt, Register value) {
   andi(t0, cnt, unroll - 1);
   sub(cnt, cnt, t0);
   shadd(base, t0, base, t1, 3);
-  la(t1, entry);
-  slli(t0, t0, 2);
-  sub(t1, t1, t0);
-  jr(t1);
+  {
+    NoCompressibleRegion ncr(this);
+    la(t1, entry);
+    slli(t0, t0, 2);
+    sub(t1, t1, t0);
+    jr(t1);
 
-  bind(loop);
-  addi(base, base, unroll * 8);
-  for (int i = -unroll; i < 0; i++) {
-    Assembler::sd(value, base, i * 8);
+    bind(loop);
+    addi(base, base, unroll * 8);
+    for (int i = -unroll; i < 0; i++) {
+      Assembler::sd(value, base, i * 8);
+    }
+    bind(entry);
   }
-  bind(entry);
   subi(cnt, cnt, unroll);
   bgez(cnt, loop);
 
@@ -3292,6 +3480,7 @@ void MacroAssembler::movoop(Register dst, jobject obj, bool immediate) {
 void MacroAssembler::set_narrow_oop(Register dst, jobject obj) {
   assert(UseCompressedOops, "should only be used for compressed oops");
   assert(oop_recorder() != NULL, "this assembler needs an OopRecorder");
+  NoCompressibleRegion ncr(this);
 
   int oop_index;
   if (obj == NULL) {
@@ -3315,6 +3504,7 @@ void MacroAssembler::set_narrow_oop(Register dst, jobject obj) {
 void MacroAssembler::set_narrow_klass(Register dst, Klass* k) {
   assert(UseCompressedClassPointers, "should only be used for compressed header");
   assert(oop_recorder() != NULL, "this assembler needs an OopRecorder");
+  NoCompressibleRegion ncr(this);
 
   int metadata_index = oop_recorder()->find_index(k);
   RelocationHolder rspec = metadata_Relocation::spec(metadata_index);
@@ -3693,12 +3883,13 @@ void MacroAssembler::vector_update_crc32(Register crc, Register buf, Register le
   add(tableN16, table3, 1 * single_table_size * sizeof(juint), tmp1);
   mv(tmp5, 0xff);
 
-  if (MaxVectorSize <= 16) {
+  const intx max_vector_size = COMPILER2_PRESENT(MaxVectorSize) NOT_COMPILER2(16);
+  if (max_vector_size <= 16) {
     vsetivli(zr, N, Assembler::e32, Assembler::m4, Assembler::mu, Assembler::tu);
-  } else if (MaxVectorSize == 32) {
+  } else if (max_vector_size == 32) {
     vsetivli(zr, N, Assembler::e32, Assembler::m2, Assembler::mu, Assembler::tu);
   } else {
-    assert(MaxVectorSize > 32, "sanity");
+    assert(max_vector_size > 32, "sanity");
     vsetivli(zr, N, Assembler::e32, Assembler::m1, Assembler::mu, Assembler::tu);
   }
 
@@ -3725,20 +3916,16 @@ void MacroAssembler::vector_update_crc32(Register crc, Register buf, Register le
     vsll_vi(vtmp, vtmp, 2);
     vluxei32_v(vcrc, tmpTable, vtmp);
 
-    mv(tmp1, 1);
     for (int k = 1; k < W; k++) {
       addi(tmpTable, tmpTable, single_table_size * 4);
 
-      slli(t1, tmp1, 3);
-      vsrl_vx(vtmp, vword, t1);
+      vsrl_vi(vtmp, vword, k * 8);
 
       vand_vx(vtmp, vtmp, tmp5);
       vsll_vi(vtmp, vtmp, 2);
       vluxei32_v(vtmp, tmpTable, vtmp);
 
       vxor_vv(vcrc, vcrc, vtmp);
-
-      addi(tmp1, tmp1, 1);
     }
 
     subi(blks, blks, 1);
@@ -3823,7 +4010,7 @@ void MacroAssembler::crc32_vclmul_fold_16_bytes_vectorsize_16_3(VectorRegister v
 void MacroAssembler::kernel_crc32_vclmul_fold_vectorsize_16(Register crc, Register buf, Register len,
                                               Register vclmul_table, Register tmp1, Register tmp2) {
   assert_different_registers(crc, buf, len, vclmul_table, tmp1, tmp2, t1);
-  assert(MaxVectorSize <= 16, "sanity");
+  COMPILER2_PRESENT(assert(MaxVectorSize <= 16, "sanity");)
 
   const int TABLE_STEP = 16;
   const int STEP = 16;
@@ -3927,7 +4114,7 @@ void MacroAssembler::crc32_vclmul_fold_to_16_bytes_vectorsize_32(VectorRegister 
 void MacroAssembler::kernel_crc32_vclmul_fold_vectorsize_32(Register crc, Register buf, Register len,
                                               Register vclmul_table, Register tmp1, Register tmp2) {
   assert_different_registers(crc, buf, len, vclmul_table, tmp1, tmp2, t1);
-  assert(MaxVectorSize >= 32, "sanity");
+  COMPILER2_PRESENT(assert(MaxVectorSize >= 32, "sanity");)
 
   // utility: load table
   #define CRC32_VCLMUL_LOAD_TABLE(vt, rt, vtmp, rtmp) \
@@ -4066,7 +4253,7 @@ void MacroAssembler::kernel_crc32_vclmul_fold(Register crc, Register buf, Regist
   add(vclmul_table, vclmul_table, table_num * single_table_size * sizeof(juint), tmp1);
   li(table0, (intptr_t)StubRoutines::crc_table_addr());
 
-  if (MaxVectorSize <= 16) {
+  if ((COMPILER2_PRESENT(MaxVectorSize) NOT_COMPILER2(16)) <= 16) {
     kernel_crc32_vclmul_fold_vectorsize_16(crc, buf, len, vclmul_table, tmp1, tmp2);
   } else {
     kernel_crc32_vclmul_fold_vectorsize_32(crc, buf, len, vclmul_table, tmp1, tmp2);
@@ -4127,9 +4314,10 @@ void MacroAssembler::kernel_crc32(Register crc, Register buf, Register len,
   bind(L_skip2);
 
   if (UseRVV) {
+    const intx max_vector_size = COMPILER2_PRESENT(MaxVectorSize) NOT_COMPILER2(16);
     const int64_t tmp_limit =
             UseZvbc ? 128 * 3 // 3 rounds of folding with carry-less multiplication
-                    : (MaxVectorSize >= 32 ? unroll_words * 3 : unroll_words * 5);
+                    : (max_vector_size >= 32 ? unroll_words * 3 : unroll_words * 5);
     li(tmp1, tmp_limit);
     bge(len, tmp1, L_vector_entry);
   }

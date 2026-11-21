@@ -47,7 +47,9 @@ void NativeInstruction::print() {
 
 bool NativeInstruction::is_lwu_to_zr(address instr) {
   // lwu zr, imm(rs1): opcode = 0b0000011 (0x03), funct3 = 0b110 (0x6), rd = x0 (0)
-  return (*(uint32_t*)instr & 0x7fff) == 0x6003;
+  // Assemble from two uint16_t loads so 2-mod-4 safepoint polls under UseRVC are safe.
+  uint32_t insn = ((uint32_t)*((uint16_t*)instr + 1) << 16) | *(uint16_t*)instr;
+  return (insn & 0x7fff) == 0x6003;
 }
 
 bool NativeInstruction::is_safepoint_poll() {
@@ -56,7 +58,8 @@ bool NativeInstruction::is_safepoint_poll() {
 }
 
 bool NativeInstruction::is_sigill_zombie_not_entrant() {
-  return uint_at(0) == NativeIllegalInstruction::instruction_code;
+  return (((uintptr_t)addr_at(0) & 0x3) == 0) &&
+         uint_at(0) == NativeIllegalInstruction::instruction_code;
 }
 
 bool NativeInstruction::is_stop() {
@@ -283,11 +286,28 @@ address NativeCall::trampoline_jump(CodeBuffer &cbuf, address dest) {
 }
 
 void NativeCall::insert(address code_pos, address entry) {
-  Unimplemented();
+  intptr_t offset = (intptr_t)(entry - code_pos);
+  guarantee((offset & 0x1) == 0, "bad alignment");
+  guarantee(Assembler::is_simm21(offset), "must be 21-bit offset");
+  CodeBuffer cb(code_pos, instruction_size);
+  MacroAssembler a(&cb);
+  a.Assembler::jal(ra, (int32_t)offset);
+  ICache::invalidate_range(code_pos, instruction_size);
 }
 
 void NativeCall::replace_mt_safe(address instr_addr, address code_buffer) {
-  Unimplemented();
+  assert(Patching_lock->is_locked() ||
+         SafepointSynchronize::is_at_safepoint(), "concurrent code patching");
+  assert(instr_addr != NULL, "illegal address for code patching");
+  assert(code_buffer != NULL, "illegal code buffer");
+
+  NativeCall* n_call = nativeCall_at(instr_addr); // checking that it is a call
+  guarantee(((uintptr_t)instr_addr & (instruction_size - 1)) == 0, "must be 4-byte aligned");
+
+  // RISC-V NativeCall is a single 4-byte jal instruction; a 32-bit aligned store
+  // updates it atomically with respect to concurrent instruction fetch.
+  n_call->set_uint_at(0, *(juint*)code_buffer);
+  ICache::invalidate_range(instr_addr, instruction_size);
 }
 
 void NativeCall::print() {
@@ -399,11 +419,19 @@ void NativeJump::set_jump_destination(address dest) {
 }
 
 void NativeJump::insert(address code_pos, address entry) {
-  Unimplemented();
+  intptr_t offset = (intptr_t)(entry - code_pos);
+  guarantee((offset & 0x1) == 0, "bad alignment");
+  guarantee(Assembler::is_simm21(offset), "must be 21-bit offset");
+  CodeBuffer cb(code_pos, instruction_size);
+  MacroAssembler a(&cb);
+  a.Assembler::jal(zr, (int32_t)offset);
+  ICache::invalidate_range(code_pos, instruction_size);
 }
 
 void NativeJump::check_verified_entry_alignment(address entry, address verified_entry) {
-  // Nothing to do on RISC-V (4-byte aligned instructions).
+  // Patching to not_entrant atomically writes a 4-byte instruction at verified_entry.
+  guarantee(((uintptr_t)verified_entry & (NativeInstruction::instruction_size - 1)) == 0,
+            "verified_entry must be 4-byte aligned");
 }
 
 // MT-safe patching of a verified method entry at runtime (e.g. nmethod::make_not_entrant_or_zombie).
@@ -413,6 +441,9 @@ void NativeJump::check_verified_entry_alignment(address entry, address verified_
 void NativeJump::patch_verified_entry(address entry, address verified_entry, address dest) {
   assert(dest == SharedRuntime::get_handle_wrong_method_stub(), "expected fixeddestination of patch");
   assert( verified_entry != NULL, "sanity" );
+  check_verified_entry_alignment(entry, verified_entry);
+  assert(!NativeInstruction::is_compressed_at(verified_entry),
+         "verified_entry first instruction must be 4-byte");
 
   if (Assembler::reachable_from_branch_at(verified_entry, dest)) {
     ptrdiff_t offset = dest - verified_entry;

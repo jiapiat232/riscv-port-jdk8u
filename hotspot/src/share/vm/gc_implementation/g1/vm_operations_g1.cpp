@@ -33,6 +33,7 @@
 #include "gc_implementation/shared/isGCActiveMark.hpp"
 #include "gc_implementation/g1/vm_operations_g1.hpp"
 #include "runtime/interfaceSupport.hpp"
+#include "runtime/mutexLocker.hpp"
 
 VM_G1CollectForAllocation::VM_G1CollectForAllocation(uint gc_count_before,
                                                      size_t word_size)
@@ -45,7 +46,7 @@ void VM_G1CollectForAllocation::doit() {
   G1CollectedHeap* g1h = G1CollectedHeap::heap();
   GCCauseSetter x(g1h, _gc_cause);
 
-  _result = g1h->satisfy_failed_allocation(_word_size, allocation_context(), &_pause_succeeded);
+  _result = g1h->satisfy_failed_allocation(_word_size, node_index(), &_pause_succeeded);
   assert(_result == NULL || _pause_succeeded,
          "if we get back a result, the pause should have succeeded");
 }
@@ -75,7 +76,8 @@ VM_G1IncCollectionPause::VM_G1IncCollectionPause(uint           gc_count_before,
 bool VM_G1IncCollectionPause::doit_prologue() {
   bool res = VM_G1OperationWithAllocRequest::doit_prologue();
   if (!res) {
-    if (_should_initiate_conc_mark) {
+    if (_should_initiate_conc_mark &&
+        _gc_cause != GCCause::_g1_periodic_collection) {
       // The prologue can fail for a couple of reasons. The first is that another GC
       // got scheduled and prevented the scheduling of the initial mark GC. The
       // second is that the GC locker may be active and the heap can't be expanded.
@@ -90,12 +92,14 @@ bool VM_G1IncCollectionPause::doit_prologue() {
 
 void VM_G1IncCollectionPause::doit() {
   G1CollectedHeap* g1h = G1CollectedHeap::heap();
-  assert(!_should_initiate_conc_mark || g1h->should_do_concurrent_full_gc(_gc_cause),
-      "only a GC locker, a System.gc(), stats update, whitebox, or a hum allocation induced GC should start a cycle");
+  assert(!_should_initiate_conc_mark ||
+         _gc_cause == GCCause::_g1_periodic_collection ||
+         g1h->should_do_concurrent_full_gc(_gc_cause),
+      "only a GC locker, a System.gc(), stats update, whitebox, periodic, or a hum allocation induced GC should start a cycle");
 
   if (_word_size > 0) {
     // An allocation has been requested. So, try to do that first.
-    _result = g1h->attempt_allocation_at_safepoint(_word_size, allocation_context(),
+    _result = g1h->attempt_allocation_at_safepoint(_word_size, node_index(),
                                      false /* expect_null_cur_alloc_region */);
     if (_result != NULL) {
       // If we can successfully allocate before we actually do the
@@ -137,7 +141,8 @@ void VM_G1IncCollectionPause::doit() {
     // we do NOT retry the GC.
     if (!res) {
       assert(_word_size == 0, "Concurrent Full GC/Humongous Object IM shouldn't be allocating");
-      if (_gc_cause != GCCause::_g1_humongous_allocation) {
+      if (_gc_cause != GCCause::_g1_humongous_allocation &&
+          _gc_cause != GCCause::_g1_periodic_collection) {
         _should_retry_gc = true;
       }
       return;
@@ -148,11 +153,11 @@ void VM_G1IncCollectionPause::doit() {
     g1h->do_collection_pause_at_safepoint(_target_pause_time_ms);
   if (_pause_succeeded && _word_size > 0) {
     // An allocation had been requested.
-    _result = g1h->attempt_allocation_at_safepoint(_word_size, allocation_context(),
+    _result = g1h->attempt_allocation_at_safepoint(_word_size, node_index(),
                                       true /* expect_null_cur_alloc_region */);
   } else {
     assert(_result == NULL, "invariant");
-    if (!_pause_succeeded) {
+    if (!_pause_succeeded && _gc_cause != GCCause::_g1_periodic_collection) {
       // Another possible reason reason for the pause to not be successful
       // is that, again, the GC locker is active (and has become active
       // since the prologue was executed). In this case we should retry
@@ -207,10 +212,12 @@ void VM_CGC_Operation::acquire_pending_list_lock() {
   assert(_needs_pll, "don't call this otherwise");
   // The caller may block while communicating
   // with the SLT thread in order to acquire/release the PLL.
+  CGC_PLL_lock->lock_without_safepoint_check();
   SurrogateLockerThread* slt = ConcurrentMarkThread::slt();
   if (slt != NULL) {
     slt->manipulatePLL(SurrogateLockerThread::acquirePLL);
   } else {
+    CGC_PLL_lock->unlock();
     SurrogateLockerThread::report_missing_slt();
   }
 }
@@ -221,6 +228,7 @@ void VM_CGC_Operation::release_and_notify_pending_list_lock() {
   // with the SLT thread in order to acquire/release the PLL.
   ConcurrentMarkThread::slt()->
     manipulatePLL(SurrogateLockerThread::releaseAndNotifyPLL);
+  CGC_PLL_lock->unlock();
 }
 
 void VM_CGC_Operation::doit() {

@@ -27,16 +27,21 @@
 #ifndef OS_CPU_LINUX_RISCV_VM_PREFETCH_LINUX_RISCV_INLINE_HPP
 #define OS_CPU_LINUX_RISCV_VM_PREFETCH_LINUX_RISCV_INLINE_HPP
 
+#include "runtime/globals.hpp"
 #include "runtime/prefetch.hpp"
 
 inline void Prefetch::read(void* loc, intx interval) {
-  // Base RV64 does not require explicit hardware data prefetch instructions;
-  // can be extended with Zicbop (prefetch.r) in later phases.
+  if (UseZicbop && interval >= 0) {
+    uintptr_t addr = (uintptr_t)loc + (uintptr_t)interval;
+    __asm__ __volatile__ ("ori x0, %0, 1" : : "r"(addr));
+  }
 }
 
 inline void Prefetch::write(void* loc, intx interval) {
-  // Base RV64 does not require explicit hardware data prefetch instructions;
-  // can be extended with Zicbop (prefetch.w) in later phases.
+  if (UseZicbop && interval >= 0) {
+    uintptr_t addr = (uintptr_t)loc + (uintptr_t)interval;
+    __asm__ __volatile__ ("ori x0, %0, 3" : : "r"(addr));
+  }
 }
 
 #endif // OS_CPU_LINUX_RISCV_VM_PREFETCH_LINUX_RISCV_INLINE_HPP

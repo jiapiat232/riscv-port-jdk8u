@@ -123,10 +123,10 @@ class HeapRegionManager: public CHeapObj<mtGC> {
 public:
   bool is_free(HeapRegion* hr) const;
 #endif
-  // Returns whether the given region is available for allocation.
-  bool is_available(uint region) const;
 
  public:
+  // Returns whether the given region is available for allocation.
+  bool is_available(uint region) const;
   // Empty constructor, we'll initialize it with the initialize() method.
   HeapRegionManager() : _regions(), _heap_mapper(NULL), _num_committed(0),
                     _next_bitmap_mapper(NULL), _prev_bitmap_mapper(NULL), _bot_mapper(NULL),
@@ -163,8 +163,18 @@ public:
     _free_list.add_ordered(list);
   }
 
-  HeapRegion* allocate_free_region(bool is_old) {
-    HeapRegion* hr = _free_list.remove_region(is_old);
+  HeapRegion* allocate_free_region(bool is_old,
+                                   uint requested_node_index = G1NodeIndex::AnyNodeIndex,
+                                   uint* allocated_node_index = NULL) {
+    HeapRegion* hr = NULL;
+    if (G1NUMA::numa()->is_enabled()) {
+      hr = _free_list.remove_region_with_node_index(is_old, requested_node_index, allocated_node_index);
+    } else {
+      hr = _free_list.remove_region(is_old);
+      if (hr != NULL && allocated_node_index != NULL) {
+        *allocated_node_index = hr->node_index();
+      }
+    }
 
     if (hr != NULL) {
       assert(hr->next() == NULL, "Single region should not have next");
@@ -207,6 +217,10 @@ public:
   // sequence was expanded by. If a HeapRegion allocation fails, the resulting
   // number of regions might be smaller than what's desired.
   uint expand_by(uint num_regions);
+
+  // Expands the heap by a single region, preferring an uncommitted slot
+  // mapped to node_index when NUMA is enabled.
+  uint expand_on_preferred_node(uint node_index);
 
   // Makes sure that the regions from start to start+num_regions-1 are available
   // for allocation. Returns the number of regions that were committed to achieve

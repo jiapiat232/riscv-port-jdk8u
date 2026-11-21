@@ -181,9 +181,11 @@ void VM_Version_Ext::initialize_cpu_information(void) {
   }
 
   char rvv_info[64] = {0};
+#ifdef COMPILER2
   if (UseRVV && MaxVectorSize > 0) {
     jio_snprintf(rvv_info, sizeof(rvv_info), ", RVV VLEN=%d-bit", (int)(MaxVectorSize * 8));
   }
+#endif
 
   char extra_info[512] = {0};
   size_t pos = 0;

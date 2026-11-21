@@ -268,7 +268,7 @@ int InstanceRefKlass::oop_adjust_pointers(oop obj) {
   if (ReferenceProcessor::pending_list_uses_discovered_field()) {               \
     T next_oop  = oopDesc::load_heap_oop(next_addr);                            \
     /* Treat discovered as normal oop, if ref is not "active" (next non-NULL) */\
-    if (!oopDesc::is_null(next_oop) && contains(disc_addr)) {                   \
+    if (!closure->apply_to_weak_ref_discovered_field() && !oopDesc::is_null(next_oop) && contains(disc_addr)) { \
         /* i.e. ref is not "active" */                                          \
       debug_only(                                                               \
         if(TraceReferenceGC && PrintGCDetails) {                                \

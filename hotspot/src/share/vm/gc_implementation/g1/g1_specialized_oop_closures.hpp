@@ -25,6 +25,8 @@
 #ifndef SHARE_VM_GC_IMPLEMENTATION_G1_G1_SPECIALIZED_OOP_CLOSURES_HPP
 #define SHARE_VM_GC_IMPLEMENTATION_G1_G1_SPECIALIZED_OOP_CLOSURES_HPP
 
+#include "gc_implementation/g1/g1FullGCOopClosures.hpp"
+
 // The following OopClosure types get specialized versions of
 // "oop_oop_iterate" that invoke the closures' do_oop methods
 // non-virtually, using a mechanism defined in this file.  Extend these
@@ -75,7 +77,9 @@ class G1UpdateRSOrPushRefOopClosure;
       f(G1Mux2Closure,_nv)                              \
       f(G1TriggerClosure,_nv)                           \
       f(G1InvokeIfNotTriggeredClosure,_nv)              \
-      f(G1UpdateRSOrPushRefOopClosure,_nv)
+      f(G1UpdateRSOrPushRefOopClosure,_nv)              \
+      f(G1MarkAndPushClosure,_nv)                       \
+      f(G1AdjustClosure,_nv)
 
 #ifdef FURTHER_SPECIALIZED_SINCE_SAVE_MARKS_CLOSURES
 #error "FURTHER_SPECIALIZED_SINCE_SAVE_MARKS_CLOSURES already defined."
