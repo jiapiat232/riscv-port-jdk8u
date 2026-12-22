@@ -131,6 +131,8 @@ extern Mutex*   Debug3_lock;
 extern Mutex*   RawMonitor_lock;
 extern Mutex*   PerfDataMemAlloc_lock;           // a lock on the allocator for PerfData memory for performance data
 extern Mutex*   PerfDataManager_lock;            // a long on access to PerfDataManager resources
+extern Mutex*   PerfJitDump_lock;                // serializes Linux perf jit-<pid>.dump writes
+extern Mutex*   JitPmu_lock;                     // serializes dynamic JIT PMU profiler rule & counter updates
 extern Mutex*   ParkerFreeList_lock;
 extern Mutex*   OopMapCacheAlloc_lock;           // protects allocation of oop_map caches
 

@@ -4076,6 +4076,29 @@ class CommandLineFlags {
                                                                             \
   JFR_ONLY(product(bool, LogJFR, false,                                     \
           "Enable JFR logging (consider +Verbose)"))                        \
+                                                                            \
+  diagnostic(bool, DumpPerfMapAtExit, false,                                \
+          "Write /tmp/perf-<pid>.map on VM exit for Linux perf")            \
+                                                                            \
+  product(bool, PerfJitDump, false,                                         \
+          "Write Linux perf jit-<pid>.dump with JIT machine code and "      \
+          "debug line info for perf record -k 1 / perf inject --jit")       \
+                                                                            \
+  product(ccstr, PerfJitDumpDir, NULL,                                      \
+          "Directory for jit-<pid>.dump (default: /tmp)")                   \
+                                                                            \
+  product(uintx, JitPmuSampleInterval, 1024,                                \
+          "Invocation window interval (power of 2) for JFR "                \
+          "jdk.JitMethodPmuSample emission (0 = every call)")               \
+                                                                            \
+  product(uintx, JitPmuSpikeThreshold, 500000,                              \
+          "Single-call cycle threshold triggering immediate JFR "           \
+          "jdk.JitMethodPmuSample spike event (0 = disable spike trigger)") \
+                                                                            \
+  product(bool, JitPmuExtendedCounters, false,                              \
+          "Default to extended Linux perf_event hardware counters "         \
+          "(cycles, instructions, cache-misses, branch-misses) for "        \
+          "profiled JIT methods")                                           \
 
 /*
  *  Macros for factoring of globals

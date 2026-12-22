@@ -25,6 +25,7 @@
 #include "precompiled.hpp"
 #include "code/codeBlob.hpp"
 #include "code/codeCache.hpp"
+#include "code/perfJitDump.hpp"
 #include "code/relocInfo.hpp"
 #include "compiler/disassembler.hpp"
 #include "interpreter/bytecode.hpp"
@@ -296,6 +297,9 @@ AdapterBlob* AdapterBlob::create(CodeBuffer* cb) {
   }
   // Track memory usage statistic after releasing CodeCache_lock
   MemoryService::track_code_cache_memory_usage();
+  if (blob != NULL && PerfJitDump::is_active()) {
+    PerfJitDump::record_code_blob(blob->name(), blob->code_begin(), (size_t)blob->code_size());
+  }
 
   return blob;
 }
@@ -382,6 +386,9 @@ RuntimeStub* RuntimeStub::new_runtime_stub(const char* stub_name,
   }
 
   trace_new_stub(stub, "RuntimeStub - ", stub_name);
+  if (stub != NULL && PerfJitDump::is_active()) {
+    PerfJitDump::record_code_blob(stub->name(), stub->code_begin(), (size_t)stub->code_size());
+  }
 
   return stub;
 }

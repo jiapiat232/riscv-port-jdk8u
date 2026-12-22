@@ -927,6 +927,23 @@
     <Field type="ulong" contentType="bytes" name="codeCacheMaxCapacity" label="Code Cache Maximum Capacity" />
   </Event>
 
+  <Event name="JitMethodPmuSample" category="Java Virtual Machine, Compiler" label="JIT Method PMU Sample"
+    description="Hardware PMU counter window or latency spike sample for an instrumented C2 JIT method"
+    thread="true" stackTrace="false" startTime="false" experimental="true">
+    <Field type="Method" name="method" label="Method" />
+    <Field type="uint" name="compileId" label="Compilation Identifier" relation="CompileId" />
+    <Field type="string" name="backend" label="PMU Backend" />
+    <Field type="ulong" name="invocations" label="Window Invocations" />
+    <Field type="ulong" name="cycles" label="Window CPU Cycles" />
+    <Field type="ulong" name="instructions" label="Window Retired Instructions" />
+    <Field type="double" name="ipc" label="Instructions Per Cycle" />
+    <Field type="ulong" name="cacheMisses" label="Window Cache Misses" />
+    <Field type="ulong" name="branchMisses" label="Window Branch Misses" />
+    <Field type="ulong" name="lastCallCycles" label="Last Call Cycles" />
+    <Field type="ulong" name="maxSpikeCycles" label="Max Single-Call Spike Cycles" />
+    <Field type="boolean" name="spikeTriggered" label="Spike Triggered" />
+  </Event>
+
   <Event name="CompilerQueueUtilization" category="Java Virtual Machine, Compiler" label="Compiler Queue Utilization"
     description="Utilization and throughput statistics for JIT compiler queues"
     period="everyChunk" startTime="false" experimental="true">

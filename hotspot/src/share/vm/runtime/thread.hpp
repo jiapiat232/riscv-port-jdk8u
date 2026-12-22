@@ -1790,6 +1790,26 @@ public:
   // AsyncGetCallTrace support
   inline bool in_asgct(void) {return _in_asgct;}
   inline void set_in_asgct(bool value) {_in_asgct = value;}
+
+  // Dynamic C2 JIT PMU method profiling per-thread state (appended at end of JavaThread to preserve ABI offsets)
+ private:
+  intptr_t           _pmu_active_sp;
+  julong             _pmu_entry_cycles;
+  julong             _pmu_entry_instret;
+  class JitPmuThreadState* _pmu_thread_state;
+ public:
+  intptr_t pmu_active_sp() const                        { return _pmu_active_sp; }
+  void     set_pmu_active_sp(intptr_t sp)               { _pmu_active_sp = sp; }
+  julong   pmu_entry_cycles() const                     { return _pmu_entry_cycles; }
+  void     set_pmu_entry_cycles(julong c)               { _pmu_entry_cycles = c; }
+  julong   pmu_entry_instret() const                    { return _pmu_entry_instret; }
+  void     set_pmu_entry_instret(julong i)              { _pmu_entry_instret = i; }
+  class JitPmuThreadState* pmu_thread_state() const     { return _pmu_thread_state; }
+  void     set_pmu_thread_state(class JitPmuThreadState* s) { _pmu_thread_state = s; }
+
+  static ByteSize pmu_active_sp_offset()     { return byte_offset_of(JavaThread, _pmu_active_sp); }
+  static ByteSize pmu_entry_cycles_offset()  { return byte_offset_of(JavaThread, _pmu_entry_cycles); }
+  static ByteSize pmu_entry_instret_offset() { return byte_offset_of(JavaThread, _pmu_entry_instret); }
 };
 
 // Inline implementation of JavaThread::current

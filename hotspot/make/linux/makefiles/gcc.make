@@ -148,6 +148,9 @@ endif
 CFLAGS += $(VM_PICFLAG)
 CFLAGS += -fno-rtti
 CFLAGS += -fno-exceptions
+ifeq ($(BUILDARCH), riscv64)
+  CFLAGS += -fasynchronous-unwind-tables
+endif
 CFLAGS += -D_REENTRANT
 ifeq ($(USE_CLANG),)
   CFLAGS += -fcheck-new

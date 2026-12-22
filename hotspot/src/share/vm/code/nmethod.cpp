@@ -27,12 +27,14 @@
 #include "code/compiledIC.hpp"
 #include "code/dependencies.hpp"
 #include "code/nmethod.hpp"
+#include "code/perfJitDump.hpp"
 #include "code/scopeDesc.hpp"
 #include "compiler/abstractCompiler.hpp"
 #include "compiler/compileBroker.hpp"
 #include "compiler/compileLog.hpp"
 #include "compiler/compilerOracle.hpp"
 #include "compiler/disassembler.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "interpreter/bytecode.hpp"
 #include "oops/methodData.hpp"
 #include "prims/jvmtiRedefineClassesTrace.hpp"
@@ -1692,6 +1694,10 @@ void nmethod::post_compiled_method_load_event() {
     JvmtiDeferredEventQueue::enqueue(
       JvmtiDeferredEvent::compiled_method_load_event(this));
   }
+
+  if (PerfJitDump::is_active()) {
+    PerfJitDump::record_nmethod(this);
+  }
 }
 
 jmethodID nmethod::get_and_cache_jmethod_id() {
@@ -1711,6 +1717,7 @@ void nmethod::post_compiled_method_unload() {
   }
 
   assert(_method != NULL && !is_unloaded(), "just checking");
+  JitPmuProfiler::notify_nmethod_unloaded(_method, compile_id());
   DTRACE_METHOD_UNLOAD_PROBE(method());
 
   // If a JVMTI agent has enabled the CompiledMethodUnload event then

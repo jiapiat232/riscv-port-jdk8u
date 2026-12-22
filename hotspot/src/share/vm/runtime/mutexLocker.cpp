@@ -115,6 +115,8 @@ Mutex*   tty_lock                     = NULL;
 Mutex*   RawMonitor_lock              = NULL;
 Mutex*   PerfDataMemAlloc_lock        = NULL;
 Mutex*   PerfDataManager_lock         = NULL;
+Mutex*   PerfJitDump_lock             = NULL;
+Mutex*   JitPmu_lock                  = NULL;
 Mutex*   OopMapCacheAlloc_lock        = NULL;
 
 Mutex*   FreeList_lock                = NULL;
@@ -146,7 +148,7 @@ Mutex*   JfrCounters_lock             = NULL;
 Mutex*   UnsafeJlong_lock             = NULL;
 #endif
 
-#define MAX_NUM_MUTEX 128
+#define MAX_NUM_MUTEX 136
 static Monitor * _mutex_array[MAX_NUM_MUTEX];
 static int _num_mutex;
 
@@ -243,6 +245,8 @@ void mutex_init() {
   def(BeforeExit_lock              , Monitor, leaf,        true );
   def(PerfDataMemAlloc_lock        , Mutex  , leaf,        true ); // used for allocating PerfData memory for performance data
   def(PerfDataManager_lock         , Mutex  , leaf,        true ); // used for synchronized access to PerfDataManager resources
+  def(PerfJitDump_lock             , Mutex  , leaf,        true ); // serializes Linux perf jit-<pid>.dump writes
+  def(JitPmu_lock                  , Mutex  , leaf,        true ); // serializes dynamic JIT PMU profiler rule & counter updates
 
   // CMS_modUnionTable_lock                   leaf
   // CMS_bitMap_lock                          leaf + 1

@@ -441,4 +441,65 @@ public:
   }
 };
 
+class CompilerPerfMapDCmd : public DCmdWithParser {
+protected:
+  DCmdArgument<char*> _filename;
+public:
+  CompilerPerfMapDCmd(outputStream* output, bool heap);
+  static const char* name() { return "Compiler.perfmap"; }
+  static const char* description() {
+    return "Write /tmp/perf-<pid>.map (or specified filename) for Linux perf.";
+  }
+  static const char* impact() { return "Low"; }
+  static const JavaPermission permission() {
+    JavaPermission p = {"java.lang.management.ManagementPermission",
+                        "monitor", NULL};
+    return p;
+  }
+  static int num_arguments();
+  virtual void execute(DCmdSource source, TRAPS);
+};
+
+class CompilerPerfJitDumpDCmd : public DCmdWithParser {
+protected:
+  DCmdArgument<char*> _action;
+  DCmdArgument<char*> _dir;
+public:
+  CompilerPerfJitDumpDCmd(outputStream* output, bool heap);
+  static const char* name() { return "Compiler.perf_jitdump"; }
+  static const char* description() {
+    return "Control native Linux perf jit-<pid>.dump generation (start | status | stop) for perf inject --jit.";
+  }
+  static const char* impact() { return "Low"; }
+  static const JavaPermission permission() {
+    JavaPermission p = {"java.lang.management.ManagementPermission",
+                        "control", NULL};
+    return p;
+  }
+  static int num_arguments();
+  virtual void execute(DCmdSource source, TRAPS);
+};
+
+class CompilerPmuProfileDCmd : public DCmdWithParser {
+protected:
+  DCmdArgument<bool>  _extended;
+  DCmdArgument<char*> _action;
+  DCmdArgument<char*> _pattern;
+  DCmdArgument<char*> _mode;
+public:
+  CompilerPmuProfileDCmd(outputStream* output, bool heap);
+  static const char* name() { return "Compiler.pmu_profile"; }
+  static const char* description() {
+    return "Dynamically instrument C2 JIT methods with hardware PMU counters and JFR events (status | add | remove | clear | reset).";
+  }
+  static const char* impact() { return "Low"; }
+  static const JavaPermission permission() {
+    JavaPermission p = {"java.lang.management.ManagementPermission",
+                        "control", NULL};
+    return p;
+  }
+  static int num_arguments();
+  virtual void execute(DCmdSource source, TRAPS);
+};
+
 #endif // SHARE_VM_SERVICES_DIAGNOSTICCOMMAND_HPP

@@ -1130,6 +1130,10 @@ class Assembler : public AbstractAssembler {
     int funct7 = (0b00001 << 2) | ((aq ? 1 : 0) << 1) | (rl ? 1 : 0);
     emit_int32(encode_r(funct7, rs2, rs1, 0b011, rd, AMO));
   }
+  void amomaxu_d(Register rd, Register rs2, Register rs1, bool aq = false, bool rl = false) {
+    int funct7 = (0b11100 << 2) | ((aq ? 1 : 0) << 1) | (rl ? 1 : 0);
+    emit_int32(encode_r(funct7, rs2, rs1, 0b011, rd, AMO));
+  }
 
   // -------------------------------------------------------------
   // System and Memory Ordering Instructions

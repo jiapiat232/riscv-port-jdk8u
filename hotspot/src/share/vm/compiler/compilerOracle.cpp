@@ -379,6 +379,10 @@ bool CompilerOracle::has_option_string(methodHandle method, const char* option) 
   return value;
 }
 
+bool CompilerOracle::has_any_option_commands() {
+  return lists[OptionCommand] != NULL;
+}
+
 template<typename T>
 bool CompilerOracle::has_option_value(methodHandle method, const char* option, T& value) {
   return ::get_option_value(method, option, value);

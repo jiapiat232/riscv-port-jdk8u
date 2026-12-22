@@ -23,6 +23,7 @@
  */
 
 #include "precompiled.hpp"
+#include "code/perfJitDump.hpp"
 #include "code/vtableStubs.hpp"
 #include "compiler/disassembler.hpp"
 #include "memory/allocation.inline.hpp"
@@ -158,13 +159,20 @@ VtableStub* VtableStubs::lookup(bool is_vtable_stub, int vtable_index) {
 
 
 void VtableStubs::enter(bool is_vtable_stub, int vtable_index, VtableStub* s) {
-  MutexLocker ml(VtableStubs_lock);
-  assert(s->matches(is_vtable_stub, vtable_index), "bad vtable stub");
-  unsigned int h = VtableStubs::hash(is_vtable_stub, vtable_index);
-  // enter s at the beginning of the corresponding list
-  s->set_next(_table[h]);
-  _table[h] = s;
-  _number_of_vtable_stubs++;
+  {
+    MutexLocker ml(VtableStubs_lock);
+    assert(s->matches(is_vtable_stub, vtable_index), "bad vtable stub");
+    unsigned int h = VtableStubs::hash(is_vtable_stub, vtable_index);
+    // enter s at the beginning of the corresponding list
+    s->set_next(_table[h]);
+    _table[h] = s;
+    _number_of_vtable_stubs++;
+  }
+  if (PerfJitDump::is_active()) {
+    char name[64];
+    jio_snprintf(name, sizeof(name), "%s_stub_%d", is_vtable_stub ? "vtable" : "itable", vtable_index);
+    PerfJitDump::record_code_blob(name, s->code_begin(), (size_t)(s->code_end() - s->code_begin()));
+  }
 }
 
 VtableStub* VtableStubs::entry_point(address pc) {

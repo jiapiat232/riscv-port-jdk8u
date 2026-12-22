@@ -25,6 +25,8 @@
 #include "precompiled.hpp"
 #include "classfile/symbolTable.hpp"
 #include "code/icBuffer.hpp"
+#include "code/perfJitDump.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "gc_interface/collectedHeap.hpp"
 #include "interpreter/bytecodes.hpp"
 #include "memory/universe.hpp"
@@ -132,6 +134,8 @@ jint init_globals() {
   }
   javaClasses_init();   // must happen after vtable initialization
   stubRoutines_init2(); // note: StubRoutines need 2-phase init
+  JitPmuProfiler::initialize();
+  PerfJitDump::initialize_if_enabled();
 
 #if INCLUDE_NMT
   // Solaris stack is walkable only after stubRoutines are set up.

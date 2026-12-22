@@ -36,6 +36,7 @@
 #include "classfile/systemDictionary.hpp"
 #include "compiler/abstractCompiler.hpp"
 #include "compiler/compilerOracle.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "compiler/methodLiveness.hpp"
 #include "interpreter/interpreter.hpp"
 #include "interpreter/linkResolver.hpp"
@@ -1113,6 +1114,22 @@ bool ciMethod::has_option(const char* option) {
   VM_ENTRY_MARK;
   methodHandle mh(THREAD, get_Method());
   return CompilerOracle::has_option_string(mh, option);
+}
+
+JitMethodPmuCounters* ciMethod::resolve_pmu_counters(int compile_id) {
+  if (!is_loaded()) {
+    return NULL;
+  }
+  if (!JitPmuProfiler::has_any_targets() && !CompilerOracle::has_any_option_commands()) {
+    return NULL;
+  }
+  VM_ENTRY_MARK;
+  Method* m = get_Method();
+  bool ext = false;
+  if (JitPmuProfiler::should_profile(m, &ext)) {
+    return JitPmuProfiler::get_or_create_counters(m, compile_id, ext);
+  }
+  return NULL;
 }
 
 // ------------------------------------------------------------------

@@ -28,6 +28,7 @@
 #include "asm/assembler.inline.hpp"
 #include "code/codeCache.hpp"
 #include "code/compiledIC.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "memory/barrierSet.hpp"
 #include "memory/cardTableModRefBS.hpp"
 #include "memory/metaspace.hpp"
@@ -6448,3 +6449,174 @@ void MacroAssembler::multiply_to_len(Register x, Register xlen, Register y, Regi
 
   bind(L_done);
 }
+
+#ifdef COMPILER2
+void MacroAssembler::emit_jit_pmu_enter(JitMethodPmuCounters* counters) {
+  if (counters == NULL) return;
+  NoCompressibleRegion ncr(this);
+
+  const int base_off = in_bytes(JavaThread::pmu_active_sp_offset());
+  const int cyc_rel  = in_bytes(JavaThread::pmu_entry_cycles_offset())  - base_off;
+  const int ins_rel  = in_bytes(JavaThread::pmu_entry_instret_offset()) - base_off;
+  assert(Assembler::is_simm12(cyc_rel) && Assembler::is_simm12(ins_rel), "PMU thread offsets must fit simm12");
+
+  Label L_skip;
+  Label L_do_enter;
+  // t1 = &xthread->_pmu_active_sp
+  li(t1, base_off);
+  add(t1, xthread, t1);
+  Assembler::ld(t0, t1, 0); // t0 = active_sp
+  beqz(t0, L_do_enter);
+  // Skip nested recursive call when current frame sp < active_sp
+  bltu(sp, t0, L_skip);
+
+  bind(L_do_enter);
+  if (!counters->extended_mode() && JitPmuProfiler::csr_available()) {
+    Assembler::sd(sp, t1, 0);    // _pmu_active_sp = sp
+    fence(0xf, 0xf);             // serialize prior instructions before reading CSRs
+    csrr(t0, 0xc00);             // rdcycle -> t0
+    csrr(t2, 0xc02);             // rdinstret -> t2
+    Assembler::sd(t0, t1, cyc_rel);
+    Assembler::sd(t2, t1, ins_rel);
+  } else {
+    // Extended perf_event_open / fallback path: preserve incoming Java argument registers a0..a7 & fa0..fa7
+    addi(sp, sp, -128);
+    Assembler::sd(a0, sp, 0);
+    Assembler::sd(a1, sp, 8);
+    Assembler::sd(a2, sp, 16);
+    Assembler::sd(a3, sp, 24);
+    Assembler::sd(a4, sp, 32);
+    Assembler::sd(a5, sp, 40);
+    Assembler::sd(a6, sp, 48);
+    Assembler::sd(a7, sp, 56);
+    Assembler::fsd(f10, sp, 64);
+    Assembler::fsd(f11, sp, 72);
+    Assembler::fsd(f12, sp, 80);
+    Assembler::fsd(f13, sp, 88);
+    Assembler::fsd(f14, sp, 96);
+    Assembler::fsd(f15, sp, 104);
+    Assembler::fsd(f16, sp, 112);
+    Assembler::fsd(f17, sp, 120);
+
+    mv(c_rarg0, xthread);
+    addi(c_rarg1, sp, 128);
+    movptr(c_rarg2, (intptr_t)counters);
+    call(CAST_FROM_FN_PTR(address, JitPmuProfiler::on_enter_ext_C));
+
+    Assembler::ld(a0, sp, 0);
+    Assembler::ld(a1, sp, 8);
+    Assembler::ld(a2, sp, 16);
+    Assembler::ld(a3, sp, 24);
+    Assembler::ld(a4, sp, 32);
+    Assembler::ld(a5, sp, 40);
+    Assembler::ld(a6, sp, 48);
+    Assembler::ld(a7, sp, 56);
+    Assembler::fld(f10, sp, 64);
+    Assembler::fld(f11, sp, 72);
+    Assembler::fld(f12, sp, 80);
+    Assembler::fld(f13, sp, 88);
+    Assembler::fld(f14, sp, 96);
+    Assembler::fld(f15, sp, 104);
+    Assembler::fld(f16, sp, 112);
+    Assembler::fld(f17, sp, 120);
+    addi(sp, sp, 128);
+  }
+  bind(L_skip);
+}
+
+void MacroAssembler::emit_jit_pmu_exit(JitMethodPmuCounters* counters) {
+  if (counters == NULL) return;
+  NoCompressibleRegion ncr(this);
+
+  const int base_off = in_bytes(JavaThread::pmu_active_sp_offset());
+  const int cyc_rel  = in_bytes(JavaThread::pmu_entry_cycles_offset())  - base_off;
+  const int ins_rel  = in_bytes(JavaThread::pmu_entry_instret_offset()) - base_off;
+
+  Label L_done;
+  // t1 = &xthread->_pmu_active_sp
+  li(t1, base_off);
+  add(t1, xthread, t1);
+  Assembler::ld(t0, t1, 0); // t0 = active_sp
+  bne(t0, sp, L_done);      // only exit-sample the frame that started this measurement
+  Assembler::sd(zr, t1, 0); // clear _pmu_active_sp = 0
+
+  if (!counters->extended_mode() && JitPmuProfiler::csr_available()) {
+    fence(0xf, 0xf);
+    csrr(t0, 0xc00);                 // end_cycles -> t0
+    csrr(t2, 0xc02);                 // end_instret -> t2
+    Assembler::ld(t3, t1, cyc_rel);  // start_cycles -> t3
+    sub(t0, t0, t3);                 // t0 = delta_cycles
+    Assembler::ld(t3, t1, ins_rel);  // start_instret -> t3
+    sub(t2, t2, t3);                 // t2 = delta_instret
+
+    movptr(t1, (intptr_t)counters);  // t1 = counters base
+    li(t4, 1);
+
+    // Atomic updates on JitMethodPmuCounters:
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::total_invocations_offset()));
+    amoadd_d(zr, t4, t3);
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::total_cycles_offset()));
+    amoadd_d(zr, t0, t3);
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::total_instructions_offset()));
+    amoadd_d(zr, t2, t3);
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::max_spike_cycles_offset()));
+    amomaxu_d(zr, t0, t3);
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::win_cycles_offset()));
+    amoadd_d(zr, t0, t3);
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::win_instructions_offset()));
+    amoadd_d(zr, t2, t3);
+    addi(t3, t1, in_bytes(JitMethodPmuCounters::win_invocations_offset()));
+    amoadd_d(t4, t4, t3);
+    addi(t4, t4, 1);
+
+    Label L_emit_jfr;
+    uintx mask = JitPmuProfiler::sample_mask();
+    if (mask == 0) {
+      j(L_emit_jfr);
+    } else {
+      li(t3, (int64_t)mask);
+      andr(t3, t4, t3);
+      beqz(t3, L_emit_jfr);
+    }
+
+    julong spike_thresh = JitPmuProfiler::spike_threshold();
+    if (spike_thresh > 0) {
+      li(t3, (int64_t)spike_thresh);
+      bgeu(t0, t3, L_emit_jfr);
+    }
+    j(L_done);
+
+    bind(L_emit_jfr);
+    // Preserve return value registers (a0, fa0) and Rethrow j_rarg0 (a1) across JRT_LEAF C call
+    addi(sp, sp, -32);
+    Assembler::sd(a0, sp, 0);
+    Assembler::sd(a1, sp, 8);
+    Assembler::fsd(f10, sp, 16);
+    mv(c_rarg0, xthread);
+    mv(c_rarg1, t1); // counters
+    mv(c_rarg2, t0); // delta_cycles
+    mv(c_rarg3, t2); // delta_instret
+    call(CAST_FROM_FN_PTR(address, JitPmuProfiler::on_exit_slow_C));
+    Assembler::ld(a0, sp, 0);
+    Assembler::ld(a1, sp, 8);
+    Assembler::fld(f10, sp, 16);
+    addi(sp, sp, 32);
+  } else {
+    // Extended / fallback mode: C helper reads perf_event counters and commits JFR window
+    addi(sp, sp, -32);
+    Assembler::sd(a0, sp, 0);
+    Assembler::sd(a1, sp, 8);
+    Assembler::fsd(f10, sp, 16);
+    mv(c_rarg0, xthread);
+    movptr(c_rarg1, (intptr_t)counters);
+    mv(c_rarg2, zr);
+    mv(c_rarg3, zr);
+    call(CAST_FROM_FN_PTR(address, JitPmuProfiler::on_exit_slow_C));
+    Assembler::ld(a0, sp, 0);
+    Assembler::ld(a1, sp, 8);
+    Assembler::fld(f10, sp, 16);
+    addi(sp, sp, 32);
+  }
+  bind(L_done);
+}
+#endif // COMPILER2

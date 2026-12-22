@@ -63,6 +63,7 @@ class CompilerOracle : AllStatic {
 
   // Check to see if this method has option set for it
   static bool has_option_string(methodHandle method, const char * option);
+  static bool has_any_option_commands();
 
   // Check if method has option and value set. If yes, overwrite value and return true,
   // otherwise leave value unchanged and return false.

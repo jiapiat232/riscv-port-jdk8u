@@ -694,6 +694,7 @@ Compile::Compile( ciEnv* ci_env, C2Compiler* compiler, ciMethod* target, int osr
                   _print_inlining_list(NULL),
                   _print_inlining_idx(0),
                   _interpreter_frame_size(0),
+                  _pmu_counters(NULL),
                   _max_node_limit(MaxNodeLimit) {
   C = this;
 
@@ -1008,6 +1009,7 @@ Compile::Compile( ciEnv* ci_env,
     _print_inlining_idx(0),
     _allowed_reasons(0),
     _interpreter_frame_size(0),
+    _pmu_counters(NULL),
     _max_node_limit(MaxNodeLimit) {
   C = this;
 
@@ -1120,6 +1122,9 @@ void Compile::Init(int aliaslevel) {
   set_do_method_data_update(false);
   set_rtm_state(NoRTM); // No RTM lock eliding by default
   method_has_option_value("MaxNodeLimit", _max_node_limit);
+  _pmu_counters = (has_method() && !is_osr_compilation())
+                  ? method()->resolve_pmu_counters(compile_id())
+                  : NULL;
 #if INCLUDE_RTM_OPT
   if (UseRTMLocking && has_method() && (method()->method_data_or_null() != NULL)) {
     int rtm_state = method()->method_data()->rtm_state();

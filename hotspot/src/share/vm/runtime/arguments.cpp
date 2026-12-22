@@ -4044,6 +4044,14 @@ jint Arguments::parse(const JavaVMInitArgs* args) {
     return result;
   }
 
+  // Keep CodeCache addresses stable and emit non-safepoint line info while perf map / jitdump is active
+  if ((DumpPerfMapAtExit || PerfJitDump) && FLAG_IS_DEFAULT(UseCodeCacheFlushing)) {
+    FLAG_SET_ERGO(bool, UseCodeCacheFlushing, false);
+  }
+  if (PerfJitDump && FLAG_IS_DEFAULT(DebugNonSafepoints)) {
+    FLAG_SET_ERGO(bool, DebugNonSafepoints, true);
+  }
+
 #if INCLUDE_CDS
   if (AutoCreateSharedArchive) {
     if (SharedArchiveFile == NULL) {

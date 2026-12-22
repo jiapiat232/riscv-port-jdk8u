@@ -9,7 +9,7 @@
 ## 文档与任务看板索引
 
 0. [项目任务总看板与实施追踪 (TASK-BOARD.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/TASK-BOARD.md)
-   * 全局阶段进度矩阵（Phase 0 ~ Phase 11 Master Kanban）。
+   * 全局阶段进度矩阵（Phase 0 ~ Phase 12 Master Kanban）。
    * 各阶段编码前专属子看板（Sub-Boards）、细粒度 Sprint 卡片与执行 Checklist。
 
 1. [项目背景与代际断层分析 (01-PROJECT-OVERVIEW-AND-BACKGROUND.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/01-PROJECT-OVERVIEW-AND-BACKGROUND.md)
@@ -108,3 +108,8 @@
    * P2 硬件算子与向量内联：`Zicboz` / `Zicbop` 探测与预取、`Adler32` / `Base64` RVV 内联算子（含 M6.2 前向重叠与 RVV 1.0 §6.2 `2*VLMAX` 边界加固）、C1 `emit_string_compare` 与 `< 1.0` ULP 超越函数汇编桩（`dsin`/`dcos`/`dlog`/`dexp`/`dpow`）。
    * G1 生产级 GC 与 NUMA：JEP 307 Parallel Full GC (`G1FullCollector`)、JEP 346 周期性 GC 与 `MADV_DONTNEED` 物理内存归还、G1 轻量调优（`JDK-8288966`/`8343189`/`8351405`）、Linux/RISC-V `-XX:+UseNUMA`、`G1NUMA`（JEP 345）与 Phase 10.3 卡表并发竞态根治。
    * 生态工具链与全量验收：`hsdis-riscv64.so` / Linux `USDT` / 构建变体适配与容器边界、M6.1 & M6.2 15 项深水区修复、双构建无包装 `images/` 与 ABI 验收、30 组 `jtreg` 归档（`hs-compiler-*` `533/0/0`、`jdk-jdi` `148/0/0`、`langtools` `3,122/3,122`）、独立 5 层 E2E（`238/238` / `236/236`）、`AsyncGetCallTrace` + `cgroup v2` 与微基准实测结果。
+
+15. [Phase 12 生产级性能调优与全栈可观测性进阶指南：原生 Linux `perf inject --jit`、`async-profiler` RISC-V `vmx` 移植与 C2 动态硬件 PMU + JFR 实时采样 (15-PHASE12-PERF-JITDUMP-ASPROF-VMX-AND-JIT-PMU-GUIDE.md)](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/15-PHASE12-PERF-JITDUMP-ASPROF-VMX-AND-JIT-PMU-GUIDE.md)
+   * 原生 Linux `perf` JIT 支持：[`CodeCache::write_perf_map`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/code/codeCache.cpp)（`-XX:+DumpPerfMapAtExit` / `jcmd Compiler.perfmap`）与零外部 Agent 的 [`PerfJitDump`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/code/perfJitDump.cpp)（`-XX:+PerfJitDump` / `jcmd Compiler.perf_jitdump`，含 `EM_RISCV=243`、`PROT_EXEC` `MMAP2` 标记页、RV64GC 机器码与 `O(1)` `PcDesc -> ScopeDesc` Java 源码行号表）。
+   * `async-profiler` RISC-V 64 全模式移植（[`/Users/wujiahua/code/async-profiler`](file:///Users/wujiahua/code/async-profiler)）与 HotSpot [`gcc.make`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/make/linux/makefiles/gcc.make) `-fasynchronous-unwind-tables`（28,890+ 条 `.eh_frame` FDE，消除可变参数 JNI + `-fomit-frame-pointer` 栈回溯漂移，`unknown_roots=0`）。
+   * C2 方法级动态硬件 PMU 剖析器 [`JitPmuProfiler`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/compiler/jitPmuProfiler.cpp) 与 [`jdk.JitMethodPmuSample`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/jfr/metadata/metadata.xml) JFR 事件：内联 `rdcycle`/`rdinstret` + RV64A `amoadd.d`/`amomaxu.d` 快路径、`perf_event_open` `cap_user_rdpmc` 扩展后端、在线 `jcmd Compiler.pmu_profile` 热挂载重编译与 Pitfalls `#59`–`#64` 深度复盘。

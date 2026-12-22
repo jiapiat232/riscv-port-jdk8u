@@ -920,6 +920,9 @@ class MacroAssembler: public Assembler {
   void minmax_FD(FloatRegister dst,
                  FloatRegister src1, FloatRegister src2,
                  bool is_double, bool is_min);
+
+  void emit_jit_pmu_enter(class JitMethodPmuCounters* counters);
+  void emit_jit_pmu_exit(class JitMethodPmuCounters* counters);
 #endif // COMPILER2
 
   virtual void _call_Unimplemented(address call_site) {

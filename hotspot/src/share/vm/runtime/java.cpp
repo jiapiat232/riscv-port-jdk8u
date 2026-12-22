@@ -30,6 +30,7 @@
 #include "classfile/systemDictionaryShared.hpp"
 #endif
 #include "code/codeCache.hpp"
+#include "code/perfJitDump.hpp"
 #include "compiler/compileBroker.hpp"
 #include "compiler/compilerOracle.hpp"
 #include "interpreter/bytecodeHistogram.hpp"
@@ -546,6 +547,11 @@ void before_exit(JavaThread * thread) {
   }
 
   JFR_ONLY(Jfr::on_vm_shutdown();)
+
+  if (DumpPerfMapAtExit) {
+    CodeCache::write_perf_map(NULL, tty);
+  }
+  PerfJitDump::close();
 
   // Always call even when there are not JVMTI environments yet, since environments
   // may be attached late and JVMTI must track phases of VM execution

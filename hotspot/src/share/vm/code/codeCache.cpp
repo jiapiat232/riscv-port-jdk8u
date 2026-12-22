@@ -30,6 +30,7 @@
 #include "code/icBuffer.hpp"
 #include "code/nmethod.hpp"
 #include "code/pcDesc.hpp"
+#include "code/vtableStubs.hpp"
 #include "compiler/compileBroker.hpp"
 #include "gc_implementation/shared/markSweep.hpp"
 #include "jfr/jfrEvents.hpp"
@@ -46,6 +47,8 @@
 #include "runtime/icache.hpp"
 #include "runtime/java.hpp"
 #include "runtime/mutexLocker.hpp"
+#include "runtime/os.hpp"
+#include "runtime/stubCodeGenerator.hpp"
 #include "services/memoryService.hpp"
 #include "utilities/xmlstream.hpp"
 
@@ -1012,5 +1015,83 @@ void CodeCache::log_state(outputStream* st) {
             " adapters='" UINT32_FORMAT "' free_code_cache='" SIZE_FORMAT "'",
             nof_blobs(), nof_nmethods(), nof_adapters(),
             unallocated_capacity());
+}
+
+static FILE* _perf_map_active_fp = NULL;
+
+static void write_vtable_stub_perf_entry(VtableStub* s) {
+  if (_perf_map_active_fp != NULL && s != NULL) {
+    unsigned long start = (unsigned long)(uintptr_t)s->code_begin();
+    unsigned int  sz    = (unsigned int)(s->code_end() - s->code_begin());
+    if (sz > 0) {
+      fprintf(_perf_map_active_fp, "%lx %x %s_stub_%d\n",
+              start, sz, s->is_vtable_stub() ? "vtable" : "itable", s->stub_index());
+    }
+  }
+}
+
+void CodeCache::write_perf_map(const char* filename, outputStream* st) {
+  char default_path[JVM_MAXPATHLEN];
+  const char* path = filename;
+  if (path == NULL || path[0] == '\0') {
+    jio_snprintf(default_path, sizeof(default_path), "/tmp/perf-%d.map", os::current_process_id());
+    path = default_path;
+  }
+
+  FILE* fp = ::fopen(path, "w");
+  if (fp == NULL) {
+    if (st != NULL) {
+      st->print_cr("Warning: Failed to open %s for writing perf map.", path);
+    }
+    return;
+  }
+
+  int count = 0;
+  {
+    MutexLockerEx mu(CodeCache_lock, Mutex::_no_safepoint_check_flag);
+
+    for (int idx = 1; ; idx++) {
+      StubCodeDesc* d = StubCodeDesc::desc_for_index(idx);
+      if (d == NULL) break;
+      if (d->begin() != NULL && d->end() != NULL && d->size_in_bytes() > 0) {
+        fprintf(fp, "%lx %x %s::%s\n",
+                (unsigned long)(uintptr_t)d->begin(),
+                (unsigned int)d->size_in_bytes(),
+                d->group(), d->name());
+        count++;
+      }
+    }
+
+    _perf_map_active_fp = fp;
+    VtableStubs::vtable_stub_do(write_vtable_stub_perf_entry);
+    _perf_map_active_fp = NULL;
+
+    FOR_ALL_BLOBS(cb) {
+      if (cb == NULL || !cb->is_alive()) continue;
+      if (cb->is_nmethod()) {
+        nmethod* nm = (nmethod*)cb;
+        if (nm->method() != NULL) {
+          ResourceMark rm;
+          const char* mname = nm->method()->name_and_sig_as_C_string();
+          fprintf(fp, "%lx %x %s\n",
+                  (unsigned long)(uintptr_t)nm->insts_begin(),
+                  (unsigned int)nm->insts_size(),
+                  mname != NULL ? mname : "unknown_nmethod");
+          count++;
+        }
+      } else if ((!cb->is_buffer_blob() || cb->is_adapter_blob()) && !cb->is_vtable_blob()) {
+        fprintf(fp, "%lx %x %s\n",
+                (unsigned long)(uintptr_t)cb->code_begin(),
+                (unsigned int)cb->code_size(),
+                cb->name() != NULL ? cb->name() : "code_blob");
+        count++;
+      }
+    }
+  }
+
+  ::fclose(fp);
+  if (st != NULL) {
+    st->print_cr("Wrote %d JIT/stub symbol entries to %s", count, path);
+  }
 }
 

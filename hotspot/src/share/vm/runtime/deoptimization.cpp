@@ -195,6 +195,9 @@ Deoptimization::UnrollBlock* Deoptimization::fetch_unroll_info_helper(JavaThread
   RegisterMap dummy_map(thread, false);
   // Now get the deoptee with a valid map
   frame deoptee = stub_frame.sender(&map);
+  if (thread->pmu_active_sp() != 0 && (uintptr_t)deoptee.sp() >= (uintptr_t)thread->pmu_active_sp()) {
+    thread->set_pmu_active_sp(0);
+  }
   // Set the deoptee nmethod
   assert(thread->deopt_nmethod() == NULL, "Pending deopt!");
   thread->set_deopt_nmethod(deoptee.cb()->as_nmethod_or_null());

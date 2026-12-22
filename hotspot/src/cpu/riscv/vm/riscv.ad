@@ -1361,6 +1361,10 @@ void MachPrologNode::emit(CodeBuffer &cbuf, PhaseRegAlloc *ra_) const {
 #endif
   }
 
+  if (C->pmu_counters() != NULL) {
+    __ emit_jit_pmu_enter(C->pmu_counters());
+  }
+
   C->set_frame_complete(cbuf.insts_size());
 
   if (C->has_mach_constant_base_node()) {
@@ -1412,6 +1416,10 @@ void MachEpilogNode::emit(CodeBuffer &cbuf, PhaseRegAlloc *ra_) const {
   Compile* C = ra_->C;
   C2_MacroAssembler _masm(&cbuf);
   int framesize = C->frame_size_in_bytes();
+
+  if (C->pmu_counters() != NULL) {
+    __ emit_jit_pmu_exit(C->pmu_counters());
+  }
 
   __ remove_frame(framesize);
 

@@ -29,6 +29,7 @@
 #include "classfile/vmSymbols.hpp"
 #include "code/scopeDesc.hpp"
 #include "compiler/compileBroker.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "interpreter/interpreter.hpp"
 #include "interpreter/linkResolver.hpp"
 #include "interpreter/oopMapCache.hpp"
@@ -1514,6 +1515,11 @@ void JavaThread::initialize() {
   _popframe_preserved_args_size = 0;
   _frames_to_pop_failed_realloc = 0;
 
+  _pmu_active_sp     = 0;
+  _pmu_entry_cycles  = 0;
+  _pmu_entry_instret = 0;
+  _pmu_thread_state  = NULL;
+
   pd_initialize();
 }
 
@@ -1646,6 +1652,10 @@ JavaThread::~JavaThread() {
   ThreadSafepointState::destroy(this);
   if (_thread_profiler != NULL) delete _thread_profiler;
   if (_thread_stat != NULL) delete _thread_stat;
+  if (_pmu_thread_state != NULL) {
+    JitPmuProfiler::destroy_thread_state(_pmu_thread_state);
+    _pmu_thread_state = NULL;
+  }
 }
 
 

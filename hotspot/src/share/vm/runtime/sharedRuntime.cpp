@@ -492,8 +492,11 @@ address SharedRuntime::raw_exception_handler_for_return_address(JavaThread* thre
   assert(frame::verify_return_pc(return_address), err_msg("must be a return address: " INTPTR_FORMAT, return_address));
   assert(thread->frames_to_pop_failed_realloc() == 0 || Interpreter::contains(return_address), "missed frames to pop?");
 
-  // Reset method handle flag.
+  // Reset method handle flag and clear any unwound JIT PMU frame guard.
   thread->set_is_method_handle_return(false);
+  if (thread->pmu_active_sp() != 0) {
+    thread->set_pmu_active_sp(0);
+  }
 
   // The fastest case first
   CodeBlob* blob = CodeCache::find_blob(return_address);

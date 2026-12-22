@@ -24,6 +24,9 @@
 
 #include "precompiled.hpp"
 #include "classfile/classLoaderStats.hpp"
+#include "code/codeCache.hpp"
+#include "code/perfJitDump.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "gc_implementation/shared/vmGCOperations.hpp"
 #include "runtime/javaCalls.hpp"
 #include "runtime/os.hpp"
@@ -63,6 +66,9 @@ void DCmdRegistrant::register_dcmds(){
   DCmdFactory::register_DCmdFactory(new DCmdFactoryImpl<ThreadDumpDCmd>(full_export, true, false));
   DCmdFactory::register_DCmdFactory(new DCmdFactoryImpl<RotateGCLogDCmd>(full_export, true, false));
   DCmdFactory::register_DCmdFactory(new DCmdFactoryImpl<ClassLoaderStatsDCmd>(full_export, true, false));
+  DCmdFactory::register_DCmdFactory(new DCmdFactoryImpl<CompilerPerfMapDCmd>(full_export, true, false));
+  DCmdFactory::register_DCmdFactory(new DCmdFactoryImpl<CompilerPerfJitDumpDCmd>(full_export, true, false));
+  DCmdFactory::register_DCmdFactory(new DCmdFactoryImpl<CompilerPmuProfileDCmd>(full_export, true, false));
 
   // Enhanced JMX Agent Support
   // These commands won't be exported via the DiagnosticCommandMBean until an
@@ -734,5 +740,104 @@ void RotateGCLogDCmd::execute(DCmdSource source, TRAPS) {
     VMThread::execute(&rotateop);
   } else {
     output()->print_cr("Target VM does not support GC log file rotation.");
+  }
+}
+
+CompilerPerfMapDCmd::CompilerPerfMapDCmd(outputStream* output, bool heap) :
+  DCmdWithParser(output, heap),
+  _filename("filename", "Optional path for perf map file (default: /tmp/perf-<pid>.map)", "STRING", false) {
+  _dcmdparser.add_dcmd_argument(&_filename);
+}
+
+int CompilerPerfMapDCmd::num_arguments() {
+  ResourceMark rm;
+  CompilerPerfMapDCmd* dcmd = new CompilerPerfMapDCmd(NULL, false);
+  if (dcmd != NULL) {
+    DCmdMark mark(dcmd);
+    return dcmd->_dcmdparser.num_arguments();
+  }
+  return 0;
+}
+
+void CompilerPerfMapDCmd::execute(DCmdSource source, TRAPS) {
+  CodeCache::write_perf_map(_filename.has_value() ? _filename.value() : NULL, output());
+}
+
+CompilerPerfJitDumpDCmd::CompilerPerfJitDumpDCmd(outputStream* output, bool heap) :
+  DCmdWithParser(output, heap),
+  _action("action", "Action: start | status | stop (default: start)", "STRING", false),
+  _dir("dir", "Optional directory for jit-<pid>.dump (default: /tmp)", "STRING", false) {
+  _dcmdparser.add_dcmd_argument(&_action);
+  _dcmdparser.add_dcmd_argument(&_dir);
+}
+
+int CompilerPerfJitDumpDCmd::num_arguments() {
+  ResourceMark rm;
+  CompilerPerfJitDumpDCmd* dcmd = new CompilerPerfJitDumpDCmd(NULL, false);
+  if (dcmd != NULL) {
+    DCmdMark mark(dcmd);
+    return dcmd->_dcmdparser.num_arguments();
+  }
+  return 0;
+}
+
+void CompilerPerfJitDumpDCmd::execute(DCmdSource source, TRAPS) {
+  const char* act = _action.has_value() ? _action.value() : "start";
+  if (strcmp(act, "start") == 0) {
+    PerfJitDump::start(_dir.has_value() ? _dir.value() : NULL, output());
+  } else if (strcmp(act, "status") == 0) {
+    output()->print_cr("PerfJitDump active=%s path=%s",
+                       PerfJitDump::is_active() ? "true" : "false",
+                       PerfJitDump::is_active() ? PerfJitDump::dump_path() : "<inactive>");
+  } else if (strcmp(act, "stop") == 0 || strcmp(act, "close") == 0) {
+    PerfJitDump::close();
+    output()->print_cr("PerfJitDump closed.");
+  } else {
+    // Allow shorthand `jcmd <pid> Compiler.perf_jitdump /some/dir`
+    PerfJitDump::start(act, output());
+  }
+}
+
+CompilerPmuProfileDCmd::CompilerPmuProfileDCmd(outputStream* output, bool heap) :
+  DCmdWithParser(output, heap),
+  _extended("-extended", "Enable extended Linux perf_event hardware counters", "BOOLEAN", false, "false"),
+  _action("action", "Action: status | add | remove | clear | reset (default: status)", "STRING", false),
+  _pattern("pattern", "Method pattern (e.g. com.pkg.Foo.bar, Foo::bar, com.pkg.Foo.*)", "STRING", false),
+  _mode("mode", "Optional mode keyword: extended", "STRING", false) {
+  _dcmdparser.add_dcmd_option(&_extended);
+  _dcmdparser.add_dcmd_argument(&_action);
+  _dcmdparser.add_dcmd_argument(&_pattern);
+  _dcmdparser.add_dcmd_argument(&_mode);
+}
+
+int CompilerPmuProfileDCmd::num_arguments() {
+  ResourceMark rm;
+  CompilerPmuProfileDCmd* dcmd = new CompilerPmuProfileDCmd(NULL, false);
+  if (dcmd != NULL) {
+    DCmdMark mark(dcmd);
+    return dcmd->_dcmdparser.num_arguments();
+  }
+  return 0;
+}
+
+void CompilerPmuProfileDCmd::execute(DCmdSource source, TRAPS) {
+  const char* act = _action.has_value() ? _action.value() : "status";
+  bool ext = _extended.value();
+  if (_mode.has_value() && _mode.value() != NULL &&
+      (strcmp(_mode.value(), "extended") == 0 || strcmp(_mode.value(), "ext") == 0)) {
+    ext = true;
+  }
+  if (strcmp(act, "status") == 0 || strcmp(act, "list") == 0) {
+    JitPmuProfiler::print_status(output());
+  } else if (strcmp(act, "add") == 0) {
+    JitPmuProfiler::add_target(_pattern.has_value() ? _pattern.value() : NULL, ext, output(), CHECK);
+  } else if (strcmp(act, "remove") == 0 || strcmp(act, "del") == 0) {
+    JitPmuProfiler::remove_target(_pattern.has_value() ? _pattern.value() : NULL, output(), CHECK);
+  } else if (strcmp(act, "clear") == 0) {
+    JitPmuProfiler::clear_targets(output(), CHECK);
+  } else if (strcmp(act, "reset") == 0) {
+    JitPmuProfiler::reset_all_counters(output());
+  } else {
+    output()->print_cr("Unknown action '%s'. Expected: status | add <pattern> [extended] | remove <pattern> | clear | reset", act);
   }
 }
