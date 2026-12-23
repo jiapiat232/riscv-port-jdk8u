@@ -31,6 +31,7 @@
 #include "classfile/symbolTable.hpp"
 #include "classfile/systemDictionary.hpp"
 #include "classfile/vmSymbols.hpp"
+#include "compiler/jitPmuProfiler.hpp"
 #include "interpreter/linkResolver.hpp"
 #include "jfr/jfrEvents.hpp"
 #include "jfr/support/jfrThreadId.hpp"
@@ -5158,6 +5159,7 @@ void execute_internal_vm_tests() {
     run_unit_test(Test_linked_list());
     run_unit_test(TestChunkedList_test());
     run_unit_test(ObjectMonitor::sanity_checks());
+    run_unit_test(JitPmuProfiler::test_perf_group_decode());
 #if INCLUDE_VM_STRUCTS
     run_unit_test(VMStructs::test());
 #endif

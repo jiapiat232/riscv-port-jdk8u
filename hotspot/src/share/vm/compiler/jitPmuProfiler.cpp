@@ -54,18 +54,30 @@ JitMethodPmuCounters*         JitPmuProfiler::_counters_head = NULL;
 
 class JitPmuThreadState : public CHeapObj<mtCompiler> {
  public:
-  static const int NUM_COUNTERS = 4;
+  static const int NUM_COUNTERS = JIT_PMU_NUM_COUNTERS;
   int       _fds[NUM_COUNTERS];
   void*     _mmap_pages[NUM_COUNTERS];
   size_t    _mmap_size;
   int       _backend;
+  uint32_t  _available_mask;
+  int       _group_slots[NUM_COUNTERS];
+  int       _group_count;
+  bool      _use_format_id;
+  uint64_t  _event_ids[NUM_COUNTERS];
   julong    _start_vals[NUM_COUNTERS];
 
-  JitPmuThreadState() : _mmap_size(0), _backend(JIT_PMU_BACKEND_NONE) {
+  JitPmuThreadState()
+    : _mmap_size(0),
+      _backend(JIT_PMU_BACKEND_NONE),
+      _available_mask(JIT_PMU_MASK_NONE),
+      _group_count(0),
+      _use_format_id(false) {
     for (int i = 0; i < NUM_COUNTERS; i++) {
-      _fds[i]        = -1;
-      _mmap_pages[i] = NULL;
-      _start_vals[i] = 0;
+      _fds[i]         = -1;
+      _mmap_pages[i]  = NULL;
+      _group_slots[i] = -1;
+      _event_ids[i]   = 0;
+      _start_vals[i]  = 0;
     }
   }
 
@@ -174,6 +186,9 @@ class JitPmuThreadState : public CHeapObj<mtCompiler> {
 
     int leader_fd = -1;
     bool opened_any = false;
+    _available_mask = JIT_PMU_MASK_NONE;
+    _group_count = 0;
+    _use_format_id = false;
     for (int i = 0; i < NUM_COUNTERS; i++) {
       struct perf_event_attr attr;
       memset(&attr, 0, sizeof(attr));
@@ -184,7 +199,11 @@ class JitPmuThreadState : public CHeapObj<mtCompiler> {
       attr.exclude_kernel = 1;
       attr.exclude_hv     = 1;
       if (i == 0) {
+#if defined(PERF_FORMAT_ID) && defined(PERF_EVENT_IOC_ID)
+        attr.read_format = PERF_FORMAT_GROUP | PERF_FORMAT_ID;
+#else
         attr.read_format = PERF_FORMAT_GROUP;
+#endif
       }
       int fd = (int)syscall(__NR_perf_event_open, &attr, 0, -1, leader_fd, 0);
       if (fd < 0) {
@@ -192,7 +211,33 @@ class JitPmuThreadState : public CHeapObj<mtCompiler> {
         _fds[i] = -1;
         continue;
       }
+#if defined(PERF_FORMAT_ID) && defined(PERF_EVENT_IOC_ID)
+      if (i == 0) {
+        uint64_t id = 0;
+        if (::ioctl(fd, PERF_EVENT_IOC_ID, &id) == 0) {
+          _use_format_id = true;
+          _event_ids[i] = id;
+        } else {
+          // Fall back to compact PERF_FORMAT_GROUP slot mapping if PERF_EVENT_IOC_ID is unsupported.
+          ::close(fd);
+          attr.read_format = PERF_FORMAT_GROUP;
+          fd = (int)syscall(__NR_perf_event_open, &attr, 0, -1, -1, 0);
+          if (fd < 0) break;
+          _use_format_id = false;
+        }
+      } else if (_use_format_id) {
+        uint64_t id = 0;
+        if (::ioctl(fd, PERF_EVENT_IOC_ID, &id) != 0) {
+          ::close(fd);
+          _fds[i] = -1;
+          continue;
+        }
+        _event_ids[i] = id;
+      }
+#endif
       _fds[i] = fd;
+      _group_slots[_group_count++] = i;
+      _available_mask |= (1u << i);
       if (i == 0) {
         leader_fd = fd;
         opened_any = true;
@@ -202,6 +247,9 @@ class JitPmuThreadState : public CHeapObj<mtCompiler> {
     if (opened_any && leader_fd >= 0) {
       _mmap_size = (size_t)os::vm_page_size();
       bool all_rdpmc = true;
+      // TODO(PMU-TODO-02): Re-evaluate checking cap_user_rdpmc/index after
+      // PERF_EVENT_IOC_ENABLE on a real RISC-V board with OpenSBI PMU support.
+      // Kept conservative before enabling until verified on physical silicon.
       for (int i = 0; i < NUM_COUNTERS; i++) {
         if (_fds[i] >= 0) {
           void* p = ::mmap(NULL, _mmap_size, PROT_READ, MAP_SHARED, _fds[i], 0);
@@ -232,8 +280,10 @@ class JitPmuThreadState : public CHeapObj<mtCompiler> {
 
     if (JitPmuProfiler::csr_available()) {
       _backend = JIT_PMU_BACKEND_RISCV_CSR;
+      _available_mask = JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS;
     } else {
       _backend = JIT_PMU_BACKEND_CPU_CLOCK;
+      _available_mask = JIT_PMU_MASK_CYCLES;
     }
   }
 
@@ -301,15 +351,20 @@ class JitPmuThreadState : public CHeapObj<mtCompiler> {
 #endif
     } else if (_backend == JIT_PMU_BACKEND_PERF_GROUP && _fds[0] >= 0) {
       ::ioctl(_fds[0], PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP);
-      uint64_t group_buf[1 + NUM_COUNTERS];
+      uint64_t group_buf[1 + 2 * NUM_COUNTERS];
       memset(group_buf, 0, sizeof(group_buf));
       ssize_t n = ::read(_fds[0], group_buf, sizeof(group_buf));
-      if (n >= (ssize_t)(2 * sizeof(uint64_t))) {
-        uint64_t nr = group_buf[0];
-        if (nr >= 1) d_cycles = (julong)group_buf[1];
-        if (nr >= 2) d_insts  = (julong)group_buf[2];
-        if (nr >= 3) d_cmiss  = (julong)group_buf[3];
-        if (nr >= 4) d_bmiss  = (julong)group_buf[4];
+      if (n > 0) {
+        julong vals[NUM_COUNTERS];
+        bool ok = _use_format_id
+            ? JitPmuProfiler::decode_perf_group_with_ids(group_buf, (size_t)n, _event_ids, _available_mask, vals, NULL)
+            : JitPmuProfiler::decode_perf_group_compact(group_buf, (size_t)n, _group_slots, _group_count, vals, NULL);
+        if (ok) {
+          d_cycles = vals[JIT_PMU_COUNTER_CYCLES];
+          d_insts  = vals[JIT_PMU_COUNTER_INSTRUCTIONS];
+          d_cmiss  = vals[JIT_PMU_COUNTER_CACHE_MISSES];
+          d_bmiss  = vals[JIT_PMU_COUNTER_BRANCH_MISSES];
+        }
       }
       return;
     }
@@ -343,6 +398,7 @@ JitMethodPmuCounters::JitMethodPmuCounters(Method* method, int compile_id, bool 
     _compile_id(compile_id),
     _extended_mode(extended_mode),
     _backend_kind(default_backend),
+    _available_mask(JitPmuProfiler::default_available_mask(default_backend)),
     _next(NULL) {
   _method_name[0] = '\0';
   if (method != NULL) {
@@ -397,6 +453,99 @@ const char* JitPmuProfiler::backend_name(int kind) {
     case JIT_PMU_BACKEND_CPU_CLOCK:  return "cpu_clock";
     default:                         return "none";
   }
+}
+
+uint32_t JitPmuProfiler::default_available_mask(int backend_kind) {
+  switch (backend_kind) {
+    case JIT_PMU_BACKEND_RISCV_CSR:
+      return JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS;
+    case JIT_PMU_BACKEND_CPU_CLOCK:
+      return JIT_PMU_MASK_CYCLES;
+    default:
+      return JIT_PMU_MASK_NONE;
+  }
+}
+
+bool JitPmuProfiler::decode_perf_group_compact(const uint64_t* buf,
+                                               size_t nbytes,
+                                               const int* slot_map,
+                                               int slot_count,
+                                               julong out_vals[JIT_PMU_NUM_COUNTERS],
+                                               uint32_t* out_valid_mask) {
+  for (int i = 0; i < JIT_PMU_NUM_COUNTERS; i++) {
+    out_vals[i] = 0;
+  }
+  if (out_valid_mask != NULL) {
+    *out_valid_mask = JIT_PMU_MASK_NONE;
+  }
+  if (buf == NULL || slot_map == NULL || slot_count <= 0 || slot_count > JIT_PMU_NUM_COUNTERS) {
+    return false;
+  }
+  if (nbytes < sizeof(uint64_t)) {
+    return false;
+  }
+  uint64_t nr = buf[0];
+  if (nr == 0 || nr > (uint64_t)slot_count || nr > (uint64_t)JIT_PMU_NUM_COUNTERS) {
+    return false;
+  }
+  if (nbytes < (size_t)(1 + nr) * sizeof(uint64_t)) {
+    return false;
+  }
+  uint32_t mask = JIT_PMU_MASK_NONE;
+  for (uint64_t k = 0; k < nr; k++) {
+    int logical = slot_map[k];
+    if (logical >= 0 && logical < JIT_PMU_NUM_COUNTERS) {
+      out_vals[logical] = (julong)buf[1 + k];
+      mask |= (1u << logical);
+    }
+  }
+  if (out_valid_mask != NULL) {
+    *out_valid_mask = mask;
+  }
+  return mask != JIT_PMU_MASK_NONE;
+}
+
+bool JitPmuProfiler::decode_perf_group_with_ids(const uint64_t* buf,
+                                                size_t nbytes,
+                                                const uint64_t event_ids[JIT_PMU_NUM_COUNTERS],
+                                                uint32_t expected_mask,
+                                                julong out_vals[JIT_PMU_NUM_COUNTERS],
+                                                uint32_t* out_valid_mask) {
+  for (int i = 0; i < JIT_PMU_NUM_COUNTERS; i++) {
+    out_vals[i] = 0;
+  }
+  if (out_valid_mask != NULL) {
+    *out_valid_mask = JIT_PMU_MASK_NONE;
+  }
+  if (buf == NULL || event_ids == NULL || expected_mask == JIT_PMU_MASK_NONE) {
+    return false;
+  }
+  if (nbytes < sizeof(uint64_t)) {
+    return false;
+  }
+  uint64_t nr = buf[0];
+  if (nr == 0 || nr > (uint64_t)JIT_PMU_NUM_COUNTERS) {
+    return false;
+  }
+  if (nbytes < (size_t)(1 + 2 * nr) * sizeof(uint64_t)) {
+    return false;
+  }
+  uint32_t mask = JIT_PMU_MASK_NONE;
+  for (uint64_t k = 0; k < nr; k++) {
+    uint64_t val = buf[1 + 2 * k];
+    uint64_t id  = buf[1 + 2 * k + 1];
+    for (int logical = 0; logical < JIT_PMU_NUM_COUNTERS; logical++) {
+      if ((expected_mask & (1u << logical)) != 0 && event_ids[logical] == id) {
+        out_vals[logical] = (julong)val;
+        mask |= (1u << logical);
+        break;
+      }
+    }
+  }
+  if (out_valid_mask != NULL) {
+    *out_valid_mask = mask;
+  }
+  return mask != JIT_PMU_MASK_NONE;
 }
 
 uintx JitPmuProfiler::sample_mask() {
@@ -718,6 +867,59 @@ void JitPmuProfiler::reset_all_counters(outputStream* st) {
   }
 }
 
+void JitPmuProfiler::print_counter_row(outputStream* st, const JitMethodPmuCounters* c) {
+  if (st == NULL || c == NULL) return;
+  julong calls = c->_total_invocations;
+  julong cyc   = c->_total_cycles;
+  julong ins   = c->_total_instructions;
+  julong cmiss = c->_total_cache_misses;
+  julong bmiss = c->_total_branch_misses;
+  julong spike = c->_max_spike_cycles;
+  uint32_t avail = c->_available_mask;
+
+  bool has_cyc   = (avail & JIT_PMU_MASK_CYCLES) != 0;
+  bool has_ins   = (avail & JIT_PMU_MASK_INSTRUCTIONS) != 0;
+  bool has_cmiss = (avail & JIT_PMU_MASK_CACHE_MISSES) != 0;
+  bool has_bmiss = (avail & JIT_PMU_MASK_BRANCH_MISSES) != 0;
+
+  julong avg_c = calls > 0 ? cyc / calls : 0;
+  julong avg_i = calls > 0 ? ins / calls : 0;
+  double ipc   = cyc > 0 ? (double)ins / (double)cyc : 0.0;
+
+  char avg_i_buf[32];
+  char ipc_buf[32];
+  char cmiss_buf[32];
+  char bmiss_buf[32];
+
+  if (has_ins) {
+    jio_snprintf(avg_i_buf, sizeof(avg_i_buf), UINT64_FORMAT, (uint64_t)avg_i);
+  } else {
+    jio_snprintf(avg_i_buf, sizeof(avg_i_buf), "N/A");
+  }
+  if (has_cyc && has_ins) {
+    jio_snprintf(ipc_buf, sizeof(ipc_buf), "%.3f", ipc);
+  } else {
+    jio_snprintf(ipc_buf, sizeof(ipc_buf), "N/A");
+  }
+  if (has_cmiss) {
+    jio_snprintf(cmiss_buf, sizeof(cmiss_buf), UINT64_FORMAT, (uint64_t)cmiss);
+  } else {
+    jio_snprintf(cmiss_buf, sizeof(cmiss_buf), "N/A");
+  }
+  if (has_bmiss) {
+    jio_snprintf(bmiss_buf, sizeof(bmiss_buf), UINT64_FORMAT, (uint64_t)bmiss);
+  } else {
+    jio_snprintf(bmiss_buf, sizeof(bmiss_buf), "N/A");
+  }
+
+  st->print_cr("%-7d %-11s " UINT64_FORMAT_W(12) " " UINT64_FORMAT_W(14) " " UINT64_FORMAT_W(10) " "
+               UINT64_FORMAT_W(12) " %10s %7s %10s %10s  %s",
+               c->_compile_id, backend_name(c->_backend_kind),
+               (uint64_t)calls, (uint64_t)cyc, (uint64_t)avg_c,
+               (uint64_t)spike, avg_i_buf, ipc_buf,
+               cmiss_buf, bmiss_buf, c->_method_name);
+}
+
 void JitPmuProfiler::print_status(outputStream* st) {
   if (st == NULL) return;
   MutexLockerEx mu(JitPmu_lock, Mutex::_no_safepoint_check_flag);
@@ -736,21 +938,7 @@ void JitPmuProfiler::print_status(outputStream* st) {
   st->print_cr("%-7s %-11s %12s %14s %10s %12s %10s %7s %10s %10s  %s",
                "CompId", "Backend", "Calls", "TotalCycles", "AvgCycles", "MaxSpike", "AvgInsts", "IPC", "CacheMiss", "BrMiss", "Method");
   for (JitMethodPmuCounters* c = _counters_head; c != NULL; c = c->_next) {
-    julong calls = c->_total_invocations;
-    julong cyc   = c->_total_cycles;
-    julong ins   = c->_total_instructions;
-    julong cmiss = c->_total_cache_misses;
-    julong bmiss = c->_total_branch_misses;
-    julong spike = c->_max_spike_cycles;
-    julong avg_c = calls > 0 ? cyc / calls : 0;
-    julong avg_i = calls > 0 ? ins / calls : 0;
-    double ipc   = cyc > 0 ? (double)ins / (double)cyc : 0.0;
-    st->print_cr("%-7d %-11s " UINT64_FORMAT_W(12) " " UINT64_FORMAT_W(14) " " UINT64_FORMAT_W(10) " "
-                 UINT64_FORMAT_W(12) " " UINT64_FORMAT_W(10) " %7.3f " UINT64_FORMAT_W(10) " " UINT64_FORMAT_W(10) "  %s",
-                 c->_compile_id, backend_name(c->_backend_kind),
-                 (uint64_t)calls, (uint64_t)cyc, (uint64_t)avg_c,
-                 (uint64_t)spike, (uint64_t)avg_i, ipc,
-                 (uint64_t)cmiss, (uint64_t)bmiss, c->_method_name);
+    print_counter_row(st, c);
   }
 }
 
@@ -773,6 +961,7 @@ JRT_LEAF(void, JitPmuProfiler::on_enter_ext_C(JavaThread* thread, intptr_t frame
     thread->set_pmu_thread_state(st);
   }
   counters->_backend_kind = st->_backend;
+  counters->_available_mask = st->_available_mask;
   thread->set_pmu_active_sp(frame_sp);
   st->sample_begin();
 JRT_END
@@ -788,6 +977,7 @@ JRT_LEAF(void, JitPmuProfiler::on_exit_slow_C(JavaThread* thread, JitMethodPmuCo
     if (st == NULL) return;
     st->sample_end(delta_cycles, delta_instret, d_cmiss, d_bmiss);
     counters->_backend_kind = st->_backend;
+    counters->_available_mask = st->_available_mask;
 
     Atomic::add_ptr((intptr_t)1, (volatile intptr_t*)&counters->_total_invocations);
     Atomic::add_ptr((intptr_t)delta_cycles, (volatile intptr_t*)&counters->_total_cycles);
@@ -854,3 +1044,150 @@ JRT_LEAF(void, JitPmuProfiler::on_exit_slow_C(JavaThread* thread, JitMethodPmuCo
   }
 #endif
 JRT_END
+
+#ifndef PRODUCT
+void JitPmuProfiler::test_perf_group_decode() {
+  julong vals[JIT_PMU_NUM_COUNTERS];
+  uint32_t valid_mask = JIT_PMU_MASK_NONE;
+
+  // Case 1: Compact PERF_FORMAT_GROUP where CACHE_MISSES failed to open and BRANCH_MISSES succeeded.
+  // Linux returns [3, 10000, 8000, 37]; 37 must map to BRANCH_MISSES, not CACHE_MISSES.
+  {
+    const uint64_t buf[4] = { 3, 10000, 8000, 37 };
+    const int slots[3] = {
+      JIT_PMU_COUNTER_CYCLES,
+      JIT_PMU_COUNTER_INSTRUCTIONS,
+      JIT_PMU_COUNTER_BRANCH_MISSES
+    };
+    bool ok = decode_perf_group_compact(buf, sizeof(buf), slots, 3, vals, &valid_mask);
+    assert(ok, "compact partial group decode must succeed");
+    assert(vals[JIT_PMU_COUNTER_CYCLES] == 10000, "cycles mismatch");
+    assert(vals[JIT_PMU_COUNTER_INSTRUCTIONS] == 8000, "instructions mismatch");
+    assert(vals[JIT_PMU_COUNTER_CACHE_MISSES] == 0, "unavailable cache misses must stay 0");
+    assert(vals[JIT_PMU_COUNTER_BRANCH_MISSES] == 37, "branch misses must be 37, not misattributed");
+    assert(valid_mask == (JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS | JIT_PMU_MASK_BRANCH_MISSES),
+           "valid_mask must exclude unavailable cache misses");
+  }
+
+  // Case 2: All 4 events open with real measured zeros for cache and branch misses.
+  {
+    const uint64_t buf[5] = { 4, 5000, 4000, 0, 0 };
+    const int slots[4] = {
+      JIT_PMU_COUNTER_CYCLES,
+      JIT_PMU_COUNTER_INSTRUCTIONS,
+      JIT_PMU_COUNTER_CACHE_MISSES,
+      JIT_PMU_COUNTER_BRANCH_MISSES
+    };
+    bool ok = decode_perf_group_compact(buf, sizeof(buf), slots, 4, vals, &valid_mask);
+    assert(ok, "compact full group decode must succeed");
+    assert(vals[JIT_PMU_COUNTER_CACHE_MISSES] == 0 && vals[JIT_PMU_COUNTER_BRANCH_MISSES] == 0,
+           "measured zero misses must stay 0");
+    assert((valid_mask & JIT_PMU_MASK_CACHE_MISSES) != 0 && (valid_mask & JIT_PMU_MASK_BRANCH_MISSES) != 0,
+           "measured zero misses must still be marked available");
+  }
+
+  // Case 3: Both INSTRUCTIONS and CACHE_MISSES failed; only CYCLES and BRANCH_MISSES opened.
+  {
+    const uint64_t buf[3] = { 2, 9999, 19 };
+    const int slots[2] = { JIT_PMU_COUNTER_CYCLES, JIT_PMU_COUNTER_BRANCH_MISSES };
+    bool ok = decode_perf_group_compact(buf, sizeof(buf), slots, 2, vals, &valid_mask);
+    assert(ok, "2-counter compact decode must succeed");
+    assert(vals[JIT_PMU_COUNTER_CYCLES] == 9999, "cycles mismatch");
+    assert(vals[JIT_PMU_COUNTER_INSTRUCTIONS] == 0, "unavailable instructions must be 0");
+    assert(vals[JIT_PMU_COUNTER_CACHE_MISSES] == 0, "unavailable cache misses must be 0");
+    assert(vals[JIT_PMU_COUNTER_BRANCH_MISSES] == 19, "branch misses mismatch");
+    assert(valid_mask == (JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_BRANCH_MISSES), "valid_mask mismatch");
+  }
+
+  // Case 4: PERF_FORMAT_GROUP | PERF_FORMAT_ID with CACHE_MISSES absent and out-of-order IDs.
+  {
+    const uint64_t event_ids[JIT_PMU_NUM_COUNTERS] = { 101, 102, 0, 104 };
+    const uint32_t expected = JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS | JIT_PMU_MASK_BRANCH_MISSES;
+    const uint64_t buf[7] = {
+      3,
+      37,    104,
+      10000, 101,
+      8000,  102
+    };
+    bool ok = decode_perf_group_with_ids(buf, sizeof(buf), event_ids, expected, vals, &valid_mask);
+    assert(ok, "id-based group decode must succeed");
+    assert(vals[JIT_PMU_COUNTER_CYCLES] == 10000, "id cycles mismatch");
+    assert(vals[JIT_PMU_COUNTER_INSTRUCTIONS] == 8000, "id instructions mismatch");
+    assert(vals[JIT_PMU_COUNTER_CACHE_MISSES] == 0, "id absent cache misses must stay 0");
+    assert(vals[JIT_PMU_COUNTER_BRANCH_MISSES] == 37, "id branch misses mismatch");
+    assert(valid_mask == expected, "id valid_mask mismatch");
+  }
+
+  // Case 5: PERF_FORMAT_GROUP | PERF_FORMAT_ID distinguishing measured 0 from unavailable.
+  {
+    const uint64_t event_ids[JIT_PMU_NUM_COUNTERS] = { 11, 22, 33, 44 };
+    const uint32_t expected = JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS |
+                              JIT_PMU_MASK_CACHE_MISSES | JIT_PMU_MASK_BRANCH_MISSES;
+    const uint64_t buf[9] = { 4, 2000, 11, 1500, 22, 0, 33, 0, 44 };
+    bool ok = decode_perf_group_with_ids(buf, sizeof(buf), event_ids, expected, vals, &valid_mask);
+    assert(ok, "id-based full decode must succeed");
+    assert(vals[JIT_PMU_COUNTER_CACHE_MISSES] == 0 && vals[JIT_PMU_COUNTER_BRANCH_MISSES] == 0,
+           "id measured zeros mismatch");
+    assert(valid_mask == expected, "id measured zeros must be marked available");
+  }
+
+  // Case 6: Malformed / truncated / out-of-range nr buffers must fail cleanly.
+  {
+    const uint64_t bad_nr_zero[2] = { 0, 123 };
+    const uint64_t bad_nr_big[6]  = { 5, 1, 2, 3, 4, 5 };
+    const uint64_t short_buf[4]   = { 3, 10000, 8000, 37 };
+    const int slots[3] = { 0, 1, 3 };
+    const uint64_t event_ids[JIT_PMU_NUM_COUNTERS] = { 1, 2, 3, 4 };
+
+    assert(!decode_perf_group_compact(bad_nr_zero, sizeof(bad_nr_zero), slots, 3, vals, &valid_mask),
+           "nr=0 must fail");
+    assert(!decode_perf_group_compact(bad_nr_big, sizeof(bad_nr_big), slots, 3, vals, &valid_mask),
+           "nr>slot_count must fail");
+    assert(!decode_perf_group_compact(short_buf, 3 * sizeof(uint64_t), slots, 3, vals, &valid_mask),
+           "short compact buffer must fail");
+    assert(!decode_perf_group_with_ids(short_buf, sizeof(short_buf), event_ids,
+                                       JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS | JIT_PMU_MASK_BRANCH_MISSES,
+                                       vals, &valid_mask),
+           "short id-format buffer must fail");
+    assert(valid_mask == JIT_PMU_MASK_NONE, "failed decode must reset valid_mask");
+  }
+
+  // Case 7: Status formatting distinguishes unavailable (N/A) from measured zero (0).
+  {
+    ResourceMark rm;
+    JitMethodPmuCounters* c = new JitMethodPmuCounters(NULL, 42, true, JIT_PMU_BACKEND_PERF_GROUP);
+    jio_snprintf(c->_method_name, sizeof(c->_method_name), "Test.foo()V");
+    c->_total_invocations  = 10;
+    c->_total_cycles       = 10000;
+    c->_total_instructions = 8000;
+    c->_total_cache_misses = 0;
+    c->_total_branch_misses = 37;
+    c->_max_spike_cycles   = 1200;
+    c->_available_mask     = JIT_PMU_MASK_CYCLES | JIT_PMU_MASK_INSTRUCTIONS | JIT_PMU_MASK_BRANCH_MISSES;
+
+    stringStream ss_partial;
+    print_counter_row(&ss_partial, c);
+    const char* row_partial = ss_partial.as_string();
+    assert(strstr(row_partial, "0.800") != NULL, "IPC must be printed when cycles and insts are available");
+    assert(strstr(row_partial, "N/A") != NULL, "unavailable CacheMiss must be printed as N/A");
+    assert(strstr(row_partial, " 37 ") != NULL, "available BrMiss=37 must be printed");
+
+    c->_available_mask |= JIT_PMU_MASK_CACHE_MISSES;
+    c->_total_branch_misses = 0;
+    stringStream ss_zero;
+    print_counter_row(&ss_zero, c);
+    const char* row_zero = ss_zero.as_string();
+    assert(strstr(row_zero, "N/A") == NULL, "available measured-zero counters must not print N/A");
+
+    c->_backend_kind = JIT_PMU_BACKEND_CPU_CLOCK;
+    c->_available_mask = default_available_mask(JIT_PMU_BACKEND_CPU_CLOCK);
+    stringStream ss_clock;
+    print_counter_row(&ss_clock, c);
+    const char* row_clock = ss_clock.as_string();
+    assert(strstr(row_clock, "cpu_clock") != NULL && strstr(row_clock, "N/A") != NULL,
+           "cpu_clock fallback must mark unavailable columns as N/A");
+
+    delete c;
+  }
+}
+#endif // !PRODUCT

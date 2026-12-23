@@ -37,6 +37,22 @@ enum JitPmuBackendKind {
   JIT_PMU_BACKEND_CPU_CLOCK  = 4  // CLOCK_THREAD_CPUTIME_ID fallback
 };
 
+enum JitPmuCounterIndex {
+  JIT_PMU_COUNTER_CYCLES        = 0,
+  JIT_PMU_COUNTER_INSTRUCTIONS  = 1,
+  JIT_PMU_COUNTER_CACHE_MISSES  = 2,
+  JIT_PMU_COUNTER_BRANCH_MISSES = 3,
+  JIT_PMU_NUM_COUNTERS          = 4
+};
+
+enum JitPmuCounterMask {
+  JIT_PMU_MASK_NONE          = 0,
+  JIT_PMU_MASK_CYCLES        = 1u << JIT_PMU_COUNTER_CYCLES,
+  JIT_PMU_MASK_INSTRUCTIONS  = 1u << JIT_PMU_COUNTER_INSTRUCTIONS,
+  JIT_PMU_MASK_CACHE_MISSES  = 1u << JIT_PMU_COUNTER_CACHE_MISSES,
+  JIT_PMU_MASK_BRANCH_MISSES = 1u << JIT_PMU_COUNTER_BRANCH_MISSES
+};
+
 class JitMethodPmuCounters : public CHeapObj<mtCompiler> {
  public:
   volatile julong        _total_invocations;
@@ -56,6 +72,7 @@ class JitMethodPmuCounters : public CHeapObj<mtCompiler> {
   int                    _compile_id;
   bool                   _extended_mode;
   volatile int           _backend_kind;
+  volatile uint32_t      _available_mask;
   char                   _method_name[256];
   JitMethodPmuCounters*  _next;
 
@@ -97,8 +114,27 @@ class JitPmuProfiler : AllStatic {
   static bool pattern_matches(const char* pattern, const char* full_name, const char* short_name);
 
   static const char* backend_name(int kind);
+  static uint32_t    default_available_mask(int backend_kind);
   static uintx       sample_mask();
   static julong      spike_threshold();
+
+  static bool decode_perf_group_compact(const uint64_t* buf,
+                                        size_t nbytes,
+                                        const int* slot_map,
+                                        int slot_count,
+                                        julong out_vals[JIT_PMU_NUM_COUNTERS],
+                                        uint32_t* out_valid_mask = NULL);
+  static bool decode_perf_group_with_ids(const uint64_t* buf,
+                                         size_t nbytes,
+                                         const uint64_t event_ids[JIT_PMU_NUM_COUNTERS],
+                                         uint32_t expected_mask,
+                                         julong out_vals[JIT_PMU_NUM_COUNTERS],
+                                         uint32_t* out_valid_mask = NULL);
+  static void print_counter_row(outputStream* st, const JitMethodPmuCounters* c);
+
+#ifndef PRODUCT
+  static void test_perf_group_decode();
+#endif
 
   static bool should_profile(Method* method, bool* out_extended = NULL);
   static JitMethodPmuCounters* get_or_create_counters(Method* method, int compile_id, bool extended);

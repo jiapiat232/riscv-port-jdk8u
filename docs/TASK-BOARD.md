@@ -629,6 +629,15 @@
 
 ---
 
+### 【Phase 12 后续待上板验证 TODO】RISC-V PMU 物理硬件实测项
+* **责任模块**：[`hotspot/src/share/vm/compiler/jitPmuProfiler.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/compiler/jitPmuProfiler.cpp), [`docs/15-PHASE12-PERF-JITDUMP-ASPROF-VMX-AND-JIT-PMU-GUIDE.md`](file:///Users/wujiahua/code/riscv-port-jdk8u/docs/15-PHASE12-PERF-JITDUMP-ASPROF-VMX-AND-JIT-PMU-GUIDE.md)
+* **说明**：`perf_group` 部分事件打开失败导致的计数错位已改为 `PERF_FORMAT_GROUP | PERF_FORMAT_ID`（含紧凑下标表回退）及 `_available_mask` 区分 `N/A` 与实测 `0`，并合入 `InternalVMTests` 回归测试（`JitPmuProfiler::test_perf_group_decode`）。以下依赖真实 RISC-V 物理板 PMU 驱动的项目待上板验证：
+  - [ ] **`PMU-TODO-01`**：在真实 RISC-V Linux 板卡（或 `-cpu rv64,pmu=true` 的 `qemu-system-riscv64` 完整 Linux 虚拟机）上实测 `perf_group` 部分硬件事件失败时 `PERF_FORMAT_GROUP | PERF_FORMAT_ID` 计数归属与 `N/A` 输出。
+  - [ ] **`PMU-TODO-02`**：在真实支持 `cap_user_rdpmc` 的 RISC-V 板卡上验证 `init_for_current_thread()` 的 `perf_rdpmc` 探测顺序（先 `RESET + ENABLE` 再查 `cap_user_rdpmc && pc->index != 0`），确认用户态 `csrr 0xc03..0xc1f` 读取无 `SIGILL` 且计数准确（未上板前保持现有保守回退策略）。
+  - [ ] **`PMU-TODO-03`**（可选）：按需评估 `PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING` 多路复用检测，以及在 JFR `jdk.JitMethodPmuSample` 中暴露计数器可用位掩码。
+
+---
+
 ## 十、OpenJDK 8u RISC-V 移植编码规范与工程原则（Coding Standards & Engineering Rules）
 
 ### 1. 语言标准与编译器兼容性（C++17 / gnu++17 + 零外部运行库泄漏）

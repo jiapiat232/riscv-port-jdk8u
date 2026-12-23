@@ -139,8 +139,9 @@ Linux `perf` 工具链的 `perf inject --jit` 子命令对 `jit-<pid>.dump` 有�
 2. **Linux `perf_event_open` + `mmap` 用户态 `cap_user_rdpmc`（`perf_rdpmc`，`-extended` 首选）**：
    - 当用户通过 `jcmd <pid> Compiler.pmu_profile -extended add <pattern>` 或 `-XX:+JitPmuExtendedCounters` 请求扩展微架构指标（`CPU_CYCLES`、`INSTRUCTIONS`、`CACHE_MISSES`、`BRANCH_MISSES`）时，每线程首次进入目标方法时惰性调用 `perf_event_open` 建立 4 事件组并 `mmap` `perf_event_mmap_page`。
    - 若内核启用 `cap_user_rdpmc == 1`（Linux RISC-V `arch/riscv/kernel/perf_event.c` 支持用户态直读映射的 `hpmcounter3..31`），则通过 seqlock 序列锁在用户态直接执行 `csrr %0, 0xc00..0xc1f` 读取全部 4 项硬件计数器，同样无需 `read()`/`ioctl()` 系统调用！
-3. **Linux `perf_event_open` `PERF_FORMAT_GROUP` 组读取（`perf_group`）**：
-   - 若内核开启了 `perf_event_open` 但未暴露用户态 `cap_user_rdpmc`，自动回退至组 Leader `ioctl(PERF_EVENT_IOC_RESET/ENABLE/DISABLE, PERF_IOC_FLAG_GROUP)` + 单次 `read()` 批量读取 4 个硬件事件计数。
+3. **Linux `perf_event_open` `PERF_FORMAT_GROUP | PERF_FORMAT_ID` 组读取（`perf_group`）**：
+   - 若内核开启了 `perf_event_open` 但未暴露用户态 `cap_user_rdpmc`，自动回退至组 Leader `ioctl(PERF_EVENT_IOC_RESET/ENABLE/DISABLE, PERF_IOC_FLAG_GROUP)` + 单次 `read()` 批量读取已成功打开的硬件事件计数。
+   - 当部分事件（例如 `CACHE_MISSES`）打开失败时，优先通过 `PERF_FORMAT_ID`（`PERF_EVENT_IOC_ID`）按内核事件 ID 匹配逻辑计数器槽位，若 `PERF_EVENT_IOC_ID` 不可用则回退为按成功打开事件的紧凑下标表映射，并通过 `_available_mask` 在 `Compiler.pmu_profile status` 中将不可用计数器打印为 `N/A`，以区别于实测为 `0`。
 4. **用户态 CSR / 线程 CPU 时钟保底（`riscv_csr` / `cpu_clock`）**：
    - 在容器禁用了 `perf_event_open` 或 QEMU 用户态（`ENOSYS`）下，`-extended` 模式自动无缝回退至 `riscv_csr` 或 `CLOCK_THREAD_CPUTIME_ID`，绝不崩溃或报错。
 
@@ -262,4 +263,16 @@ java -XX:CompileCommand=option,com/pkg/OrderEngine,matchOrder,PmuProfile \
 | **`async-profiler` 单元测试与 `vmx` 验证** | `cpptests` + `-fomit-frame-pointer` JNI + `+UseRVC` | **PASS** | `cpptests` `124/126`（仅 2 项 QEMU PMU 硬件限制跳过）；268 组折叠栈 **`unknown_roots = 0`** |
 | **原生 `PerfJitDump` 四象限验证** | `fastdebug`/`release` × `-UseRVC`/`+UseRVC` | **4/4 PASS** | `magic=0x4a695444`、`EM_RISCV=243`、`r-xp` mmap 标记、2200+ `CODE_LOAD`、1650+ `DEBUG_INFO`（`release` 下 `hotCompute` 精确导出 17 条内层循环行号）及机器码反汇编验证 |
 | **动态 `JitPmuProfiler` + JFR 验证** | `PmuAndPerfVerify`（含递归、异常重抛、`-extended`、毛刺触发） | **4/4 PASS** | 精确采集 `Calls`/`Cycles`/`Insts`/`IPC`/`MaxSpike`，`RecordingFile` 解析 164~179 条 `jdk.JitMethodPmuSample` 事件（含 `spikeTriggered=true`） |
-| **HotSpot 内部测试与 `jtreg` 门禁** | `InternalVMTests` + `jdk/jfr/event/metadata` + `serviceability/dcmd` | **38/38 PASS** | `InternalVMTests` `31/31`；JFR 元数据三项门禁（含 `TestLookForUntestedEvents`）`3/3`；`dcmd` `4/4`；`hotspot/test`、`jdk/test`、`langtools/test` **0 行修改** |
+| **HotSpot 内部测试与 `jtreg` 门禁** | `InternalVMTests` + `jdk/jfr/event/metadata` + `serviceability/dcmd` | **39/39 PASS** | `InternalVMTests` `32/32`（含 `JitPmuProfiler::test_perf_group_decode` 回归验证）；JFR 元数据三项门禁（含 `TestLookForUntestedEvents`）`3/3`；`dcmd` `4/4`；`hotspot/test`、`jdk/test`、`langtools/test` **0 行修改** |
+
+---
+
+## 八、待真实 RISC-V 物理板验证清单（On-Board PMU TODO）
+
+由于 `qemu-riscv64` 用户态与默认 Docker seccomp 环境无法运行真实 Linux `perf_event_open(PERF_TYPE_HARDWARE)`，以下与真实 RISC-V PMU 硬件及 OpenSBI PMU 驱动相关的项目登记为待上板验证事项：
+
+| 编号 | 状态 | 事项与背景 | 验收标准 |
+| :--- | :---: | :--- | :--- |
+| **`PMU-TODO-01`** | `[ ] 待上板` | **真实硬件 `perf_group` 部分事件失败与 `PERF_FORMAT_ID` 实测**：在搭载 OpenSBI PMU 驱动的真实 RISC-V Linux 板卡（或启用 `-cpu rv64,pmu=true` 的 `qemu-system-riscv64` 完整 Linux 虚拟机）上运行 `-extended` 模式，实测部分 `PERF_TYPE_HARDWARE` 事件打开失败时的内核 `read()` 行为。 | `Compiler.pmu_profile status` 中各事件计数归属正确，打开失败的事件列显示 `N/A`，打开成功且计数为零的事件列显示 `0`。 |
+| **`PMU-TODO-02`** | `[ ] 待上板` | **`perf_rdpmc` 探测时机上板评估与修正**：[`jitPmuProfiler.cpp`](file:///Users/wujiahua/code/riscv-port-jdk8u/hotspot/src/share/vm/compiler/jitPmuProfiler.cpp) 中 `init_for_current_thread()` 当前在 `PERF_EVENT_IOC_ENABLE` 之前检查 `pc->index == 0`，而未启用事件的内核 `userpg->index` 为 `0`，会导致保守回退至 `perf_group`。在具备支持 `cap_user_rdpmc` 的真实 RISC-V 物理板前暂不开启该用户态路径，以避免未经实测触发 `SIGILL` 或 `pmc_width`/`offset` 偏差。 | 上板改为先执行 `RESET + ENABLE` 再探测 `cap_user_rdpmc && index != 0`（不满足时 `DISABLE` 并 `munmap` 退回 `perf_group`），验证用户态 `csrr 0xc03..0xc1f` 读取无 `SIGILL` 且计数单调准确。 |
+| **`PMU-TODO-03`** | `[ ] 待评估` | **可选增强：JFR 事件可用掩码与 PMU 多路复用（Multiplexing）检测**：如后续物理板存在硬件计数器数量少于 4 个或与外部剖析器并发争用计数器的场景，评估在 `perf_group` 中增加 `PERF_FORMAT_TOTAL_TIME_ENABLED \| PERF_FORMAT_TOTAL_TIME_RUNNING` 识别未调度（`time_running == 0`）或按比例缩放，并评估在 `jdk.JitMethodPmuSample` 中暴露计数器可用位掩码。 | 在物理计数器受限场景下可识别多路复用状态，且通过 `jdk/jfr/event/metadata` 门禁。 |
